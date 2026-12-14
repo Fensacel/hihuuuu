@@ -1,3 +1,10 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  setDoc,
+} from "firebase/firestore";
 import type {
   BusCrewBroadcast,
   BusMotionStatus,
@@ -10,9 +17,15 @@ import {
   saveCustomUserThreads,
 } from "@/lib/userProfileStore";
 import { prependThreadToStore } from "@/lib/threadStore";
+import {
+  ensureAnonymousAuth,
+  getFirebaseDb,
+  stripUndefined,
+} from "@/lib/firebaseClient";
 
 const CREW_BROADCASTS_KEY = "tj_pulse_crew_broadcasts_v1";
 export const CREW_BROADCAST_EVENT = "tj-pulse-crew-broadcast-updated";
+const CREW_COLLECTION = "crewBroadcasts";
 
 export interface OperationalStatusMeta {
   status: BusOperationalStatus;
@@ -99,6 +112,66 @@ export function saveCrewBroadcasts(
   }
 }
 
+async function syncCrewBroadcastToFirestore(
+  broadcast: BusCrewBroadcast
+): Promise<void> {
+  const db = getFirebaseDb();
+  if (!db) return;
+  try {
+    await ensureAnonymousAuth();
+    const ref = doc(db, CREW_COLLECTION, broadcast.busId);
+    if (broadcast.status === "operating") {
+      await deleteDoc(ref);
+    } else {
+      await setDoc(ref, stripUndefined(broadcast), { merge: true });
+    }
+  } catch (err) {
+    console.warn("[TJ Pulse Firestore] syncCrewBroadcast failed:", err);
+  }
+}
+
+async function deleteCrewBroadcastFromFirestore(busId: string): Promise<void> {
+  const db = getFirebaseDb();
+  if (!db) return;
+  try {
+    await ensureAnonymousAuth();
+    await deleteDoc(doc(db, CREW_COLLECTION, busId));
+  } catch (err) {
+    console.warn("[TJ Pulse Firestore] deleteCrewBroadcast failed:", err);
+  }
+}
+
+/**
+ * Real-time Cloud Firestore listener for `crewBroadcasts` collection.
+ */
+export function subscribeCrewBroadcastsRealtime(
+  onUpdate: (broadcasts: Record<string, BusCrewBroadcast>) => void
+): () => void {
+  const db = getFirebaseDb();
+  if (!db) return () => {};
+
+  const colRef = collection(db, CREW_COLLECTION);
+  const unsubscribe = onSnapshot(
+    colRef,
+    (snapshot) => {
+      const next: Record<string, BusCrewBroadcast> = {};
+      for (const d of snapshot.docs) {
+        const data = d.data() as BusCrewBroadcast;
+        if (data && data.status !== "operating") {
+          next[data.busId || d.id] = data;
+        }
+      }
+      saveCrewBroadcasts(next);
+      onUpdate(next);
+    },
+    (err) => {
+      console.warn("[TJ Pulse Firestore] crewBroadcasts listener warning:", err);
+    }
+  );
+
+  return unsubscribe;
+}
+
 export function setBusCrewBroadcast(
   broadcast: BusCrewBroadcast
 ): Record<string, BusCrewBroadcast> {
@@ -109,6 +182,7 @@ export function setBusCrewBroadcast(
     current[broadcast.busId] = broadcast;
   }
   saveCrewBroadcasts(current);
+  void syncCrewBroadcastToFirestore(broadcast);
   return current;
 }
 
@@ -118,6 +192,7 @@ export function clearBusCrewBroadcast(
   const current = loadCrewBroadcasts();
   delete current[busId];
   saveCrewBroadcasts(current);
+  void deleteCrewBroadcastFromFirestore(busId);
   return current;
 }
 
@@ -129,7 +204,10 @@ export function publishCrewBroadcastThread(
   const isTrouble = broadcast.status === "trouble";
 
   const extraInfo: string[] = [];
-  if (broadcast.status === "charging_ev" && broadcast.batteryPercent !== undefined) {
+  if (
+    broadcast.status === "charging_ev" &&
+    broadcast.batteryPercent !== undefined
+  ) {
     extraInfo.push(`Baterai ${broadcast.batteryPercent}%`);
   }
   if (broadcast.estimatedMinutes && broadcast.estimatedMinutes > 0) {

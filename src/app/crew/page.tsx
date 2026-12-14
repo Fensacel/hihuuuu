@@ -31,6 +31,7 @@ import {
   loadCrewBroadcasts,
   publishCrewBroadcastThread,
   setBusCrewBroadcast,
+  subscribeCrewBroadcastsRealtime,
 } from "@/lib/crewStatusStore";
 import { TjPulseLogo } from "@/components/navigation/TjPulseLogo";
 
@@ -104,6 +105,10 @@ export default function CrewConsolePage() {
     window.addEventListener("storage", sync);
     window.addEventListener(CREW_BROADCAST_EVENT, sync);
 
+    const unsubCrew = subscribeCrewBroadcastsRealtime((cloudMap) => {
+      setBroadcasts(cloudMap);
+    });
+
     let cancelled = false;
     fetch("/data/gtfs-corridors.json")
       .then((res) => (res.ok ? res.json() : null))
@@ -120,6 +125,7 @@ export default function CrewConsolePage() {
       cancelled = true;
       window.removeEventListener("storage", sync);
       window.removeEventListener(CREW_BROADCAST_EVENT, sync);
+      unsubCrew();
     };
   }, []);
 

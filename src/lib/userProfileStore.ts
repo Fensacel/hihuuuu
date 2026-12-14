@@ -1,7 +1,14 @@
+import { doc, getDoc, setDoc } from "firebase/firestore";
 import type { SocialThread, UserProfile } from "@/types/tj";
+import {
+  ensureAnonymousAuth,
+  getFirebaseDb,
+  stripUndefined,
+} from "@/lib/firebaseClient";
 
 const PROFILE_KEY = "tj_pulse_user_profile_v1";
 const USER_THREADS_KEY = "tj_pulse_user_threads_v1";
+const PROFILES_COLLECTION = "profiles";
 
 export const DEFAULT_USER_PROFILE: UserProfile = {
   name: "Penumpang TJ",
@@ -37,6 +44,55 @@ export function loadUserProfile(): UserProfile {
   }
 }
 
+async function syncUserProfileToFirestore(profile: UserProfile): Promise<void> {
+  const db = getFirebaseDb();
+  if (!db) return;
+  try {
+    const user = await ensureAnonymousAuth();
+    if (!user) return;
+    await setDoc(
+      doc(db, PROFILES_COLLECTION, user.uid),
+      stripUndefined({
+        ...profile,
+        updatedAtMs: Date.now(),
+      }),
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn("[TJ Pulse Firestore] syncUserProfile failed:", err);
+  }
+}
+
+export async function hydrateUserProfileFromFirestore(): Promise<UserProfile> {
+  const local = loadUserProfile();
+  const db = getFirebaseDb();
+  if (!db) return local;
+  try {
+    const user = await ensureAnonymousAuth();
+    if (!user) return local;
+    const snap = await getDoc(doc(db, PROFILES_COLLECTION, user.uid));
+    if (snap.exists()) {
+      const cloud = {
+        ...DEFAULT_USER_PROFILE,
+        ...(snap.data() as Partial<UserProfile>),
+      };
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(PROFILE_KEY, JSON.stringify(cloud));
+      }
+      return cloud;
+    }
+    // Seed profile document to Firestore for this anonymous UID
+    await setDoc(
+      doc(db, PROFILES_COLLECTION, user.uid),
+      stripUndefined({ ...local, updatedAtMs: Date.now() }),
+      { merge: true }
+    );
+    return local;
+  } catch {
+    return local;
+  }
+}
+
 export function saveUserProfile(profile: UserProfile): void {
   if (typeof window === "undefined") return;
   try {
@@ -44,6 +100,7 @@ export function saveUserProfile(profile: UserProfile): void {
   } catch {
     // ignore storage quota errors
   }
+  void syncUserProfileToFirestore(profile);
 }
 
 export function incrementUserStat(

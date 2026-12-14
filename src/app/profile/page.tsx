@@ -36,6 +36,7 @@ import {
   DEFAULT_USER_OWNED_THREAD_IDS,
   DEFAULT_USER_PROFILE,
   getInitials,
+  hydrateUserProfileFromFirestore,
   loadCustomUserThreads,
   loadUserProfile,
   saveCustomUserThreads,
@@ -47,6 +48,7 @@ import {
   loadMergedThreads,
   prependThreadToStore,
   saveAllThreads,
+  subscribeThreadsRealtime,
 } from "@/lib/threadStore";
 import { TjPulseLogo } from "@/components/navigation/TjPulseLogo";
 import { CreateThreadModal } from "@/components/modals/CreateThreadModal";
@@ -91,9 +93,21 @@ export default function UserProfilePage() {
         .map((t) => t.id)
     );
 
+    void hydrateUserProfileFromFirestore().then((cloudProfile) => {
+      setProfile(cloudProfile);
+      setDraftName(cloudProfile.name);
+      setDraftHandle(cloudProfile.handle);
+      setDraftRole(cloudProfile.roleTitle);
+      setDraftCorridor(cloudProfile.primaryCorridor);
+    });
+
     const syncThreads = () => setAllThreads(loadMergedThreads());
     window.addEventListener("storage", syncThreads);
     window.addEventListener(THREADS_UPDATED_EVENT, syncThreads);
+
+    const unsubThreads = subscribeThreadsRealtime((cloudThreads) => {
+      setAllThreads(cloudThreads);
+    });
 
     let cancelled = false;
     fetch("/data/gtfs-corridors.json")
@@ -110,6 +124,7 @@ export default function UserProfilePage() {
       cancelled = true;
       window.removeEventListener("storage", syncThreads);
       window.removeEventListener(THREADS_UPDATED_EVENT, syncThreads);
+      unsubThreads();
     };
   }, []);
 

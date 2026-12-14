@@ -30,16 +30,20 @@ import { INITIAL_THREADS, TJ_CORRIDORS, TJ_HUBS } from "@/data/mockTjData";
 import {
   CREW_BROADCAST_EVENT,
   loadCrewBroadcasts,
+  subscribeCrewBroadcastsRealtime,
 } from "@/lib/crewStatusStore";
 import {
   THREADS_UPDATED_EVENT,
   loadMergedThreads,
   saveAllThreads,
+  subscribeThreadsRealtime,
+  syncThreadToFirestore,
 } from "@/lib/threadStore";
 import { getEscalatedIncidents } from "@/lib/hypeEngine";
 import {
   DEFAULT_USER_PROFILE,
   getInitials,
+  hydrateUserProfileFromFirestore,
   incrementUserStat,
   loadCustomUserThreads,
   loadUserProfile,
@@ -88,11 +92,15 @@ function TjPulseWorkspace() {
   const [userProfile, setUserProfile] =
     useState<UserProfile>(DEFAULT_USER_PROFILE);
 
-  // Hydrate persisted commuter profile, unified threads (synced with /admin & /crew) & live crew broadcasts
+  // Hydrate persisted commuter profile, unified threads & live crew broadcasts + real-time Cloud Firestore sync
   useEffect(() => {
     setUserProfile(loadUserProfile());
     setCrewBroadcasts(loadCrewBroadcasts());
     setThreads(loadMergedThreads());
+
+    void hydrateUserProfileFromFirestore().then((cloudProfile) => {
+      setUserProfile(cloudProfile);
+    });
 
     const syncBroadcasts = () => setCrewBroadcasts(loadCrewBroadcasts());
     const syncThreads = () => setThreads(loadMergedThreads());
@@ -101,11 +109,20 @@ function TjPulseWorkspace() {
     window.addEventListener(CREW_BROADCAST_EVENT, syncBroadcasts);
     window.addEventListener(THREADS_UPDATED_EVENT, syncThreads);
 
+    const unsubThreads = subscribeThreadsRealtime((cloudThreads) => {
+      setThreads(cloudThreads);
+    });
+    const unsubCrew = subscribeCrewBroadcastsRealtime((cloudBroadcasts) => {
+      setCrewBroadcasts(cloudBroadcasts);
+    });
+
     return () => {
       window.removeEventListener("storage", syncBroadcasts);
       window.removeEventListener("storage", syncThreads);
       window.removeEventListener(CREW_BROADCAST_EVENT, syncBroadcasts);
       window.removeEventListener(THREADS_UPDATED_EVENT, syncThreads);
+      unsubThreads();
+      unsubCrew();
     };
   }, []);
 
@@ -337,6 +354,7 @@ function TjPulseWorkspace() {
         saveAllThreads(next);
         return next;
       });
+      void syncThreadToFirestore(newThread);
       const existingCustom = loadCustomUserThreads();
       saveCustomUserThreads([newThread, ...existingCustom]);
       setActiveTab("feed");
@@ -346,34 +364,40 @@ function TjPulseWorkspace() {
 
   const handleEcho = useCallback((threadId: string) => {
     setThreads((prev) => {
-      const next = prev.map((t) =>
-        t.id === threadId
-          ? {
-              ...t,
-              userEchoed: !t.userEchoed,
-              echoCount: t.userEchoed ? Math.max(0, t.echoCount - 1) : t.echoCount + 1,
-            }
-          : t
-      );
+      let updated: SocialThread | null = null;
+      const next = prev.map((t) => {
+        if (t.id !== threadId) return t;
+        updated = {
+          ...t,
+          userEchoed: !t.userEchoed,
+          echoCount: t.userEchoed
+            ? Math.max(0, t.echoCount - 1)
+            : t.echoCount + 1,
+        };
+        return updated;
+      });
       saveAllThreads(next);
+      if (updated) void syncThreadToFirestore(updated);
       return next;
     });
   }, []);
 
   const handleUpvote = useCallback((threadId: string) => {
     setThreads((prev) => {
-      const next = prev.map((t) =>
-        t.id === threadId
-          ? {
-              ...t,
-              userUpvoted: !t.userUpvoted,
-              upvotesCount: t.userUpvoted
-                ? Math.max(0, t.upvotesCount - 1)
-                : t.upvotesCount + 1,
-            }
-          : t
-      );
+      let updated: SocialThread | null = null;
+      const next = prev.map((t) => {
+        if (t.id !== threadId) return t;
+        updated = {
+          ...t,
+          userUpvoted: !t.userUpvoted,
+          upvotesCount: t.userUpvoted
+            ? Math.max(0, t.upvotesCount - 1)
+            : t.upvotesCount + 1,
+        };
+        return updated;
+      });
       saveAllThreads(next);
+      if (updated) void syncThreadToFirestore(updated);
       return next;
     });
   }, []);
@@ -381,10 +405,11 @@ function TjPulseWorkspace() {
   const handleVoteStillHappening = useCallback((threadId: string) => {
     setUserProfile(incrementUserStat("verificationsCount"));
     setThreads((prev) => {
+      let updated: SocialThread | null = null;
       const next = prev.map((t) => {
         if (t.id !== threadId) return t;
         const nextStill = t.stillHappeningCount + 1;
-        return {
+        updated = {
           ...t,
           stillHappeningCount: nextStill,
           userVotedStill: true,
@@ -392,8 +417,10 @@ function TjPulseWorkspace() {
             | "resolved"
             | "active",
         };
+        return updated;
       });
       saveAllThreads(next);
+      if (updated) void syncThreadToFirestore(updated);
       return next;
     });
   }, []);
@@ -401,10 +428,11 @@ function TjPulseWorkspace() {
   const handleVoteCleared = useCallback((threadId: string) => {
     setUserProfile(incrementUserStat("verificationsCount"));
     setThreads((prev) => {
+      let updated: SocialThread | null = null;
       const next = prev.map((t) => {
         if (t.id !== threadId) return t;
         const nextCleared = t.clearedCount + 1;
-        return {
+        updated = {
           ...t,
           clearedCount: nextCleared,
           userVotedCleared: true,
@@ -412,8 +440,10 @@ function TjPulseWorkspace() {
             ? "resolved"
             : "active") as "resolved" | "active",
         };
+        return updated;
       });
       saveAllThreads(next);
+      if (updated) void syncThreadToFirestore(updated);
       return next;
     });
   }, []);
@@ -421,25 +451,27 @@ function TjPulseWorkspace() {
   const handleAddComment = useCallback(
     (threadId: string, content: string) => {
       setThreads((prev) => {
-        const next = prev.map((t) =>
-          t.id === threadId
-            ? {
-                ...t,
-                comments: [
-                  ...t.comments,
-                  {
-                    id: `cmt-${Date.now().toString(36)}`,
-                    authorName: userProfile.name,
-                    authorHandle: userProfile.handle,
-                    content,
-                    minutesAgo: 0,
-                    upvotesCount: 1,
-                  },
-                ],
-              }
-            : t
-        );
+        let updated: SocialThread | null = null;
+        const next = prev.map((t) => {
+          if (t.id !== threadId) return t;
+          updated = {
+            ...t,
+            comments: [
+              ...t.comments,
+              {
+                id: `cmt-${Date.now().toString(36)}`,
+                authorName: userProfile.name,
+                authorHandle: userProfile.handle,
+                content,
+                minutesAgo: 0,
+                upvotesCount: 1,
+              },
+            ],
+          };
+          return updated;
+        });
         saveAllThreads(next);
+        if (updated) void syncThreadToFirestore(updated);
         return next;
       });
     },

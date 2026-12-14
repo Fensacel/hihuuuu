@@ -1,9 +1,24 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  setDoc,
+} from "firebase/firestore";
 import type { FollowUpStatus, SocialThread } from "@/types/tj";
 import { INITIAL_THREADS } from "@/data/mockTjData";
 import { loadCustomUserThreads } from "@/lib/userProfileStore";
+import {
+  ensureAnonymousAuth,
+  getFirebaseDb,
+  stripUndefined,
+} from "@/lib/firebaseClient";
 
 const THREADS_STATE_KEY = "tj_pulse_threads_state_v1";
 export const THREADS_UPDATED_EVENT = "tj-pulse-threads-updated";
+const THREADS_COLLECTION = "threads";
+
+let hasAttemptedCloudSeed = false;
 
 export function loadMergedThreads(): SocialThread[] {
   if (typeof window === "undefined") return INITIAL_THREADS;
@@ -15,14 +30,12 @@ export function loadMergedThreads(): SocialThread[] {
         return parsed as SocialThread[];
       }
     }
-    // Bootstrap from any legacy custom threads + seed threads
     const legacyCustom = loadCustomUserThreads();
     const seen = new Set(legacyCustom.map((t) => t.id));
-    const merged = [
+    return [
       ...legacyCustom,
       ...INITIAL_THREADS.filter((t) => !seen.has(t.id)),
     ];
-    return merged;
   } catch {
     return INITIAL_THREADS;
   }
@@ -38,10 +51,92 @@ export function saveAllThreads(threads: SocialThread[]): void {
   }
 }
 
+export async function syncThreadToFirestore(
+  thread: SocialThread
+): Promise<void> {
+  const db = getFirebaseDb();
+  if (!db) return;
+  try {
+    await ensureAnonymousAuth();
+    const payload = stripUndefined({
+      ...thread,
+      updatedAtMs: Date.now(),
+    });
+    await setDoc(doc(db, THREADS_COLLECTION, thread.id), payload, {
+      merge: true,
+    });
+  } catch (err) {
+    console.warn("[TJ Pulse Firestore] syncThreadToFirestore failed:", err);
+  }
+}
+
+export async function deleteThreadFromFirestore(
+  threadId: string
+): Promise<void> {
+  const db = getFirebaseDb();
+  if (!db) return;
+  try {
+    await ensureAnonymousAuth();
+    await deleteDoc(doc(db, THREADS_COLLECTION, threadId));
+  } catch (err) {
+    console.warn("[TJ Pulse Firestore] deleteThreadFromFirestore failed:", err);
+  }
+}
+
+/**
+ * Real-time Cloud Firestore listener for `threads` collection.
+ * Automatically seeds INITIAL_THREADS on first connection if the collection is empty.
+ */
+export function subscribeThreadsRealtime(
+  onThreads: (threads: SocialThread[]) => void
+): () => void {
+  const db = getFirebaseDb();
+  if (!db) return () => {};
+
+  const colRef = collection(db, THREADS_COLLECTION);
+  const unsubscribe = onSnapshot(
+    colRef,
+    (snapshot) => {
+      if (snapshot.empty) {
+        if (!hasAttemptedCloudSeed) {
+          hasAttemptedCloudSeed = true;
+          const seedList = loadMergedThreads();
+          void (async () => {
+            await ensureAnonymousAuth();
+            await Promise.all(
+              seedList.map((t) =>
+                setDoc(
+                  doc(db, THREADS_COLLECTION, t.id),
+                  stripUndefined({ ...t, updatedAtMs: Date.now() }),
+                  { merge: true }
+                ).catch(() => {})
+              )
+            );
+          })();
+        }
+        return;
+      }
+
+      const cloudThreads: SocialThread[] = snapshot.docs.map(
+        (d) => d.data() as SocialThread
+      );
+      cloudThreads.sort((a, b) => a.minutesAgo - b.minutesAgo);
+      saveAllThreads(cloudThreads);
+      onThreads(cloudThreads);
+    },
+    (err) => {
+      console.warn("[TJ Pulse Firestore] threads listener warning:", err);
+    }
+  );
+
+  return unsubscribe;
+}
+
 export function prependThreadToStore(thread: SocialThread): SocialThread[] {
   const current = loadMergedThreads();
   const next = [thread, ...current.filter((t) => t.id !== thread.id)];
   saveAllThreads(next);
+  void syncThreadToFirestore(thread);
   return next;
 }
 
@@ -50,24 +145,30 @@ export function adminSetIncidentResolved(
   threadId: string,
   resolved: boolean
 ): SocialThread[] {
-  return threads.map((t) => {
+  let updatedItem: SocialThread | null = null;
+  const next = threads.map((t) => {
     if (t.id !== threadId || t.category !== "incident") return t;
-    if (resolved) {
-      return {
-        ...t,
-        status: "resolved",
-        resolvedByAdmin: true,
-        clearedCount: Math.max(t.clearedCount, t.stillHappeningCount + 1),
-      };
-    }
-    return {
-      ...t,
-      status: "active",
-      resolvedByAdmin: false,
-      archived: false,
-      stillHappeningCount: Math.max(t.stillHappeningCount, t.clearedCount + 1),
-    };
+    updatedItem = resolved
+      ? {
+          ...t,
+          status: "resolved",
+          resolvedByAdmin: true,
+          clearedCount: Math.max(t.clearedCount, t.stillHappeningCount + 1),
+        }
+      : {
+          ...t,
+          status: "active",
+          resolvedByAdmin: false,
+          archived: false,
+          stillHappeningCount: Math.max(
+            t.stillHappeningCount,
+            t.clearedCount + 1
+          ),
+        };
+    return updatedItem;
   });
+  if (updatedItem) void syncThreadToFirestore(updatedItem);
+  return next;
 }
 
 export function adminSetFollowUpStatus(
@@ -75,9 +176,14 @@ export function adminSetFollowUpStatus(
   threadId: string,
   followUpStatus: FollowUpStatus
 ): SocialThread[] {
-  return threads.map((t) =>
-    t.id === threadId ? { ...t, followUpStatus } : t
-  );
+  let updatedItem: SocialThread | null = null;
+  const next = threads.map((t) => {
+    if (t.id !== threadId) return t;
+    updatedItem = { ...t, followUpStatus };
+    return updatedItem;
+  });
+  if (updatedItem) void syncThreadToFirestore(updatedItem);
+  return next;
 }
 
 export function adminSetArchived(
@@ -85,13 +191,21 @@ export function adminSetArchived(
   threadId: string,
   archived: boolean
 ): SocialThread[] {
-  return threads.map((t) => (t.id === threadId ? { ...t, archived } : t));
+  let updatedItem: SocialThread | null = null;
+  const next = threads.map((t) => {
+    if (t.id !== threadId) return t;
+    updatedItem = { ...t, archived };
+    return updatedItem;
+  });
+  if (updatedItem) void syncThreadToFirestore(updatedItem);
+  return next;
 }
 
 export function adminDeleteThread(
   threads: SocialThread[],
   threadId: string
 ): SocialThread[] {
+  void deleteThreadFromFirestore(threadId);
   return threads.filter((t) => t.id !== threadId);
 }
 
@@ -103,9 +217,10 @@ export function adminAddModeratorReply(
 ): SocialThread[] {
   const trimmed = content.trim();
   if (!trimmed) return threads;
-  return threads.map((t) => {
+  let updatedItem: SocialThread | null = null;
+  const next = threads.map((t) => {
     if (t.id !== threadId) return t;
-    return {
+    updatedItem = {
       ...t,
       comments: [
         ...t.comments,
@@ -120,7 +235,10 @@ export function adminAddModeratorReply(
         },
       ],
     };
+    return updatedItem;
   });
+  if (updatedItem) void syncThreadToFirestore(updatedItem);
+  return next;
 }
 
 export function isThreadCompleted(thread: SocialThread): boolean {

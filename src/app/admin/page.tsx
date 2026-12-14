@@ -42,12 +42,14 @@ import {
   isThreadCompleted,
   loadMergedThreads,
   saveAllThreads,
+  subscribeThreadsRealtime,
 } from "@/lib/threadStore";
 import {
   CREW_BROADCAST_EVENT,
   OPERATIONAL_STATUS_META,
   clearBusCrewBroadcast,
   loadCrewBroadcasts,
+  subscribeCrewBroadcastsRealtime,
 } from "@/lib/crewStatusStore";
 import { TjPulseLogo } from "@/components/navigation/TjPulseLogo";
 
@@ -94,6 +96,13 @@ export default function AdminDashboardPage() {
     window.addEventListener(THREADS_UPDATED_EVENT, syncThreads);
     window.addEventListener(CREW_BROADCAST_EVENT, syncCrew);
 
+    const unsubThreads = subscribeThreadsRealtime((cloudThreads) => {
+      setThreads(cloudThreads);
+    });
+    const unsubCrew = subscribeCrewBroadcastsRealtime((cloudMap) => {
+      setCrewBroadcasts(cloudMap);
+    });
+
     let cancelled = false;
     fetch("/data/gtfs-corridors.json")
       .then((res) => (res.ok ? res.json() : null))
@@ -112,6 +121,8 @@ export default function AdminDashboardPage() {
       window.removeEventListener("storage", syncCrew);
       window.removeEventListener(THREADS_UPDATED_EVENT, syncThreads);
       window.removeEventListener(CREW_BROADCAST_EVENT, syncCrew);
+      unsubThreads();
+      unsubCrew();
     };
   }, []);
 

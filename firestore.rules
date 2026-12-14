@@ -1,0 +1,408 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (TJ PULSE 3D — Firebase Project: data-pahri)
+// ===============================================================
+//
+// Authentication: Firebase Anonymous Auth enabled (request.auth.uid).
+//
+// Collection: profiles/{uid}
+// Document ID: Firebase Auth UID (matches request.auth.uid)
+// Fields:
+//   - name: string (required, 1..80 chars) - Commuter display name
+//   - handle: string (required, 1..40 chars) - Commuter @handle
+//   - primaryCorridor: string (required, 1..16 chars) - Preferred TJ corridor code
+//   - liveGpsSessions: int (required, 0..1000000) - Count of live GPS shares
+//   - verificationsCount: int (required, 0..1000000) - Count of incident verifications
+//   - roleTitle: string (optional, 0..120 chars) - Commuter subtitle
+//   - joinedLabel: string (optional, 0..60 chars) - Display join label
+//   - uid: string (optional, immutable, == uid) - Owner UID
+//   - ownedThreadIds: list (optional, max 200 items) - Authored thread IDs
+//   - customThreadIds: list (optional, max 200 items) - Custom thread IDs
+//   - createdAt: timestamp|int (optional, immutable if set) - Creation timestamp
+//   - updatedAt: timestamp|int (optional) - Last update timestamp
+//   - updatedAtMs: int (optional, >= 0) - Client epoch ms
+//
+// Collection: threads/{threadId}
+// Document ID: SocialThread.id (e.g. "thr-k1-dukuh-atas", "thr-user-...")
+// Fields (public commuter feed & 3D map pins; contains NO private PII):
+//   - id: string (required, immutable, 1..100 chars, == threadId)
+//   - category: string (required, enum: 'incident' | 'critique' | 'suggestion' | 'appreciation')
+//   - corridorCode: string (required, 1..16 chars)
+//   - title: string (required, 1..200 chars)
+//   - content: string (required, 1..2000 chars)
+//   - authorName: string (required, 1..80 chars)
+//   - authorHandle: string (required, 1..40 chars)
+//   - echoCount: int (required, 0..1000000)
+//   - upvotesCount: int (required, 0..1000000)
+//   - stillHappeningCount: int (required, 0..1000000)
+//   - clearedCount: int (required, 0..1000000)
+//   - comments: list (required, max 200 items, map elements)
+//   - minutesAgo: int (optional, 0..5256000)
+//   - hubId: string (optional, 0..40 chars)
+//   - stopName: string (optional, 0..120 chars)
+//   - busCode: string (optional, 0..24 chars)
+//   - coordinate: list (optional, [lng, lat] numbers within [-180..180, -90..90])
+//   - status: string (optional, enum: 'active' | 'resolved')
+//   - followUpStatus: string (optional, enum: 'Menunggu Respons' | 'Ramai Didukung' | 'Ditindaklanjuti' | 'Selesai')
+//   - userEchoed: bool (optional)
+//   - userUpvoted: bool (optional)
+//   - userVotedStill: bool (optional)
+//   - userVotedCleared: bool (optional)
+//   - isOfficialCrew: bool (optional)
+//   - crewRole: string (optional, enum: 'Pramudi' | 'Pramugara (PLB)')
+//   - archived: bool (optional)
+//   - resolvedByAdmin: bool (optional)
+//   - authorUid: string (optional, 1..128 chars, == request.auth.uid on create, immutable if set)
+//   - createdAt: timestamp|int (optional, immutable if set)
+//   - updatedAt: timestamp|int (optional)
+//   - createdAtMs: int (optional, >= 0, immutable if set)
+//   - updatedAtMs: int (optional, >= 0)
+//
+// Collection: crewBroadcasts/{busId}
+// Document ID: BusCrewBroadcast.busId (e.g. "bus-1-TJ-0412")
+// Fields (public live fleet operational status; contains NO private PII):
+//   - busId: string (required, immutable, 1..64 chars, == busId)
+//   - busCode: string (required, 1..24 chars)
+//   - corridorCode: string (required, 1..16 chars)
+//   - status: string (required, enum: 'operating' | 'refueling' | 'charging_ev' | 'break' | 'trouble')
+//   - crewRole: string (required, enum: 'Pramudi' | 'Pramugara (PLB)')
+//   - crewName: string (required, 1..80 chars)
+//   - estimatedMinutes: int (optional, 0..1440)
+//   - batteryPercent: int (optional, 0..100)
+//   - note: string (optional, 0..500 chars)
+//   - updatedClockWib: string (optional, 1..16 chars)
+//   - updatedAtMs: int (optional, >= 0)
+//   - createdAt: timestamp|int (optional, immutable if set)
+//   - updatedAt: timestamp|int (optional)
+//   - uid: string (optional, == request.auth.uid)
+//   - updatedByUid: string (optional, == request.auth.uid)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in resource.data) ||
+        ('uid' in request.resource.data &&
+         request.resource.data.uid == resource.data.uid);
+    }
+
+    function fieldImmutableIfPresent(field) {
+      return !(field in resource.data) ||
+        (field in request.resource.data &&
+         request.resource.data[field] == resource.data[field]);
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function isStringInRange(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        isStringInRange(data[field], minLen, maxLen);
+    }
+
+    function isIntInRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isOptionalIntInRange(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        data[field] == null ||
+        isIntInRange(data[field], minVal, maxVal);
+    }
+
+    function isOptionalBool(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] is bool;
+    }
+
+    function isOptionalTimestampOrEpoch(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] is timestamp ||
+        (data[field] is int && data[field] >= 0);
+    }
+
+    function isOptionalStringList(data, field, maxItems) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is list &&
+         data[field].size() <= maxItems &&
+         (data[field].size() == 0 || data[field][0] is string));
+    }
+
+    function isOptionalCoordinate(data) {
+      return !('coordinate' in data) ||
+        data.coordinate == null ||
+        (data.coordinate is list &&
+         data.coordinate.size() == 2 &&
+         data.coordinate[0] is number &&
+         data.coordinate[1] is number &&
+         data.coordinate[0] >= -180 && data.coordinate[0] <= 180 &&
+         data.coordinate[1] >= -90 && data.coordinate[1] <= 90);
+    }
+
+    // ===============================================================
+    // Domain Validators (Applied on BOTH create and update)
+    // ===============================================================
+
+    function isValidProfile(data, uid) {
+      return hasOnlyAllowedFields(data, [
+               'name',
+               'handle',
+               'primaryCorridor',
+               'liveGpsSessions',
+               'verificationsCount',
+               'roleTitle',
+               'joinedLabel',
+               'uid',
+               'ownedThreadIds',
+               'customThreadIds',
+               'createdAt',
+               'updatedAt',
+               'updatedAtMs'
+             ]) &&
+             hasRequiredFields(data, [
+               'name',
+               'handle',
+               'primaryCorridor',
+               'liveGpsSessions',
+               'verificationsCount'
+             ]) &&
+             isStringInRange(data.name, 1, 80) &&
+             isStringInRange(data.handle, 1, 40) &&
+             isStringInRange(data.primaryCorridor, 1, 16) &&
+             isIntInRange(data.liveGpsSessions, 0, 1000000) &&
+             isIntInRange(data.verificationsCount, 0, 1000000) &&
+             isOptionalString(data, 'roleTitle', 0, 120) &&
+             isOptionalString(data, 'joinedLabel', 0, 60) &&
+             (!('uid' in data) || data.uid == uid) &&
+             isOptionalStringList(data, 'ownedThreadIds', 200) &&
+             isOptionalStringList(data, 'customThreadIds', 200) &&
+             isOptionalTimestampOrEpoch(data, 'createdAt') &&
+             isOptionalTimestampOrEpoch(data, 'updatedAt') &&
+             isOptionalIntInRange(data, 'updatedAtMs', 0, 9999999999999);
+    }
+
+    function isValidThread(data, threadId) {
+      return hasOnlyAllowedFields(data, [
+               'id',
+               'category',
+               'corridorCode',
+               'hubId',
+               'stopName',
+               'busCode',
+               'coordinate',
+               'authorName',
+               'authorHandle',
+               'title',
+               'content',
+               'minutesAgo',
+               'echoCount',
+               'upvotesCount',
+               'stillHappeningCount',
+               'clearedCount',
+               'status',
+               'followUpStatus',
+               'comments',
+               'userEchoed',
+               'userUpvoted',
+               'userVotedStill',
+               'userVotedCleared',
+               'isOfficialCrew',
+               'crewRole',
+               'archived',
+               'resolvedByAdmin',
+               'authorUid',
+               'createdAt',
+               'updatedAt',
+               'createdAtMs',
+               'updatedAtMs'
+             ]) &&
+             hasRequiredFields(data, [
+               'id',
+               'category',
+               'corridorCode',
+               'title',
+               'content',
+               'authorName',
+               'authorHandle',
+               'echoCount',
+               'upvotesCount',
+               'stillHappeningCount',
+               'clearedCount',
+               'comments'
+             ]) &&
+             isStringInRange(data.id, 1, 100) &&
+             data.id == threadId &&
+             data.category in ['incident', 'critique', 'suggestion', 'appreciation'] &&
+             isStringInRange(data.corridorCode, 1, 16) &&
+             isStringInRange(data.title, 1, 200) &&
+             isStringInRange(data.content, 1, 2000) &&
+             isStringInRange(data.authorName, 1, 80) &&
+             isStringInRange(data.authorHandle, 1, 40) &&
+             isIntInRange(data.echoCount, 0, 1000000) &&
+             isIntInRange(data.upvotesCount, 0, 1000000) &&
+             isIntInRange(data.stillHappeningCount, 0, 1000000) &&
+             isIntInRange(data.clearedCount, 0, 1000000) &&
+             data.comments is list &&
+             data.comments.size() <= 200 &&
+             (data.comments.size() == 0 || data.comments[0] is map) &&
+             isOptionalIntInRange(data, 'minutesAgo', 0, 5256000) &&
+             isOptionalString(data, 'hubId', 0, 40) &&
+             isOptionalString(data, 'stopName', 0, 120) &&
+             isOptionalString(data, 'busCode', 0, 24) &&
+             isOptionalCoordinate(data) &&
+             (!('status' in data) ||
+              data.status == null ||
+              data.status in ['active', 'resolved']) &&
+             (!('followUpStatus' in data) ||
+              data.followUpStatus == null ||
+              data.followUpStatus in [
+                'Menunggu Respons',
+                'Ramai Didukung',
+                'Ditindaklanjuti',
+                'Selesai'
+              ]) &&
+             isOptionalBool(data, 'userEchoed') &&
+             isOptionalBool(data, 'userUpvoted') &&
+             isOptionalBool(data, 'userVotedStill') &&
+             isOptionalBool(data, 'userVotedCleared') &&
+             isOptionalBool(data, 'isOfficialCrew') &&
+             (!('crewRole' in data) ||
+              data.crewRole == null ||
+              data.crewRole in ['Pramudi', 'Pramugara (PLB)']) &&
+             isOptionalBool(data, 'archived') &&
+             isOptionalBool(data, 'resolvedByAdmin') &&
+             isOptionalString(data, 'authorUid', 1, 128) &&
+             isOptionalTimestampOrEpoch(data, 'createdAt') &&
+             isOptionalTimestampOrEpoch(data, 'updatedAt') &&
+             isOptionalIntInRange(data, 'createdAtMs', 0, 9999999999999) &&
+             isOptionalIntInRange(data, 'updatedAtMs', 0, 9999999999999);
+    }
+
+    function isValidCrewBroadcast(data, busId) {
+      return hasOnlyAllowedFields(data, [
+               'busId',
+               'busCode',
+               'corridorCode',
+               'status',
+               'crewRole',
+               'crewName',
+               'estimatedMinutes',
+               'batteryPercent',
+               'note',
+               'updatedClockWib',
+               'updatedAtMs',
+               'createdAt',
+               'updatedAt',
+               'uid',
+               'updatedByUid'
+             ]) &&
+             hasRequiredFields(data, [
+               'busId',
+               'busCode',
+               'corridorCode',
+               'status',
+               'crewRole',
+               'crewName'
+             ]) &&
+             isStringInRange(data.busId, 1, 64) &&
+             data.busId == busId &&
+             isStringInRange(data.busCode, 1, 24) &&
+             isStringInRange(data.corridorCode, 1, 16) &&
+             data.status in ['operating', 'refueling', 'charging_ev', 'break', 'trouble'] &&
+             data.crewRole in ['Pramudi', 'Pramugara (PLB)'] &&
+             isStringInRange(data.crewName, 1, 80) &&
+             isOptionalIntInRange(data, 'estimatedMinutes', 0, 1440) &&
+             isOptionalIntInRange(data, 'batteryPercent', 0, 100) &&
+             isOptionalString(data, 'note', 0, 500) &&
+             isOptionalString(data, 'updatedClockWib', 1, 16) &&
+             isOptionalIntInRange(data, 'updatedAtMs', 0, 9999999999999) &&
+             isOptionalTimestampOrEpoch(data, 'createdAt') &&
+             isOptionalTimestampOrEpoch(data, 'updatedAt') &&
+             (!('uid' in data) || data.uid == request.auth.uid) &&
+             (!('updatedByUid' in data) || data.updatedByUid == request.auth.uid);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Commuter Profiles — strictly owner-only read/write, no delete
+    match /profiles/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) &&
+                    uidUnchanged() &&
+                    isValidProfile(request.resource.data, uid);
+      allow update: if isOwner(uid) &&
+                    uidNotModified() &&
+                    fieldImmutableIfPresent('createdAt') &&
+                    isValidProfile(request.resource.data, uid);
+      allow delete: if false;
+    }
+
+    // 2. Commuter Threads — public read for feed & 3D map pins; authenticated validated writes
+    match /threads/{threadId} {
+      allow read: if true;
+      allow create: if isAuthenticated() &&
+                    (!('authorUid' in request.resource.data) ||
+                     request.resource.data.authorUid == request.auth.uid) &&
+                    isValidThread(request.resource.data, threadId);
+      allow update: if isAuthenticated() &&
+                    request.resource.data.id == resource.data.id &&
+                    fieldImmutableIfPresent('authorUid') &&
+                    fieldImmutableIfPresent('createdAt') &&
+                    fieldImmutableIfPresent('createdAtMs') &&
+                    isValidThread(request.resource.data, threadId);
+      allow delete: if isAuthenticated();
+    }
+
+    // 3. Crew Operational Broadcasts — public read for 3D map bus badges; authenticated validated writes
+    match /crewBroadcasts/{busId} {
+      allow read: if true;
+      allow create: if isAuthenticated() &&
+                    isValidCrewBroadcast(request.resource.data, busId);
+      allow update: if isAuthenticated() &&
+                    request.resource.data.busId == resource.data.busId &&
+                    fieldImmutableIfPresent('createdAt') &&
+                    isValidCrewBroadcast(request.resource.data, busId);
+      allow delete: if isAuthenticated();
+    }
+
+    // 4. Default Catch-All — deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
