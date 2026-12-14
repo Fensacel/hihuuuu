@@ -3,12 +3,14 @@
 import React, { useState } from "react";
 import {
   ArrowBigUp,
+  Check,
   CheckCircle2,
   GitBranch,
   MapPin,
   MessageCircle,
   Repeat2,
   Send,
+  Share2,
   ShieldCheck,
 } from "lucide-react";
 import type { HubId, LngLat, SocialThread } from "@/types/tj";
@@ -27,21 +29,25 @@ interface ThreadCardProps {
   onVoteCleared: (threadId: string) => void;
   onAddComment: (threadId: string, content: string) => void;
   onViewOnMap: (coord: LngLat, corridorCode: string) => void;
-  onOpenDetour: (corridorCode: string, hubId?: HubId) => void;
+  onOpenDetour: (
+    corridorCode: string,
+    hubId?: HubId,
+    coordinate?: LngLat
+  ) => void;
 }
 
 function CategoryBadge({ thread }: { thread: SocialThread }) {
   if (thread.category === "incident") {
     if (thread.status === "resolved") {
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white text-zinc-800 border border-zinc-300 text-[10px] font-semibold">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#047857] border border-[#10B981]/30 text-[10px] font-bold">
           <CheckCircle2 className="w-3 h-3" />
           Sudah Lancar
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-950 text-white text-[10px] font-semibold">
+      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#F58220] text-white text-[10px] font-bold">
         <span className="relative flex h-1.5 w-1.5">
           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75" />
           <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-white" />
@@ -52,22 +58,20 @@ function CategoryBadge({ thread }: { thread: SocialThread }) {
   }
   if (thread.category === "critique") {
     return (
-      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-950 text-white text-[10px] font-semibold">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF2F2] text-[#B91C1C] border border-red-200 text-[10px] font-bold">
         Kritik
       </span>
     );
   }
   if (thread.category === "suggestion") {
     return (
-      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-200 text-zinc-900 border border-zinc-400 text-[10px] font-semibold">
-        <span className="w-1.5 h-1.5 rounded-full bg-zinc-800" />
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EEF4FF] text-[#0E3C8C] border border-[#0E3C8C]/20 text-[10px] font-bold">
         Saran
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white text-zinc-800 border border-zinc-300 text-[10px] font-semibold">
-      <span className="w-1.5 h-1.5 rounded-full bg-zinc-500" />
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#047857] border border-[#10B981]/30 text-[10px] font-bold">
       Kesan
     </span>
   );
@@ -85,6 +89,47 @@ export function ThreadCard({
 }: ThreadCardProps) {
   const [showReplyBox, setShowReplyBox] = useState(false);
   const [replyText, setReplyText] = useState("");
+  const [sharedCopied, setSharedCopied] = useState(false);
+
+  const handleShareThread = async () => {
+    const statusTag =
+      thread.category === "incident"
+        ? thread.status === "resolved"
+          ? "[SUDAH LANCAR]"
+          : isThreadHype(thread)
+            ? "[HYPE · KENDALA]"
+            : "[KENDALA]"
+        : `[${thread.category.toUpperCase()}]`;
+    const stopPart = thread.stopName ? ` · ${thread.stopName}` : "";
+    const shareUrl =
+      typeof window !== "undefined"
+        ? `${window.location.origin}/?tab=feed&corridor=${encodeURIComponent(thread.corridorCode)}`
+        : "";
+    const shareText = `${statusTag} TransJakarta K${thread.corridorCode}${stopPart}\n${thread.title}\n${thread.content}\n\nPantau Peta 3D & Rute Memutar Tije: ${shareUrl}`;
+
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      try {
+        await navigator.share({
+          title: `Tije · Koridor ${thread.corridorCode}${stopPart}`,
+          text: shareText,
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // user cancelled or unsupported — fall through to clipboard
+      }
+    }
+
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(shareText);
+        setSharedCopied(true);
+        setTimeout(() => setSharedCopied(false), 2400);
+      } catch {
+        // ignore
+      }
+    }
+  };
 
   const hype = isThreadHype(thread);
   const hypeScore = computeHypeScore(thread);
@@ -108,85 +153,88 @@ export function ThreadCard({
   };
 
   return (
-    <article className="rounded-2xl bg-white/95 border border-zinc-200/95 p-3.5 shadow-xs">
+    <article className="rounded-2xl bg-white border border-slate-200/90 p-3.5 shadow-xs">
       <div className="flex gap-2.5">
-        {/* Left Column: Avatar + Threads Spine */}
+        {/* Left Column: Avatar + Thread Spine */}
         <div className="flex flex-col items-center shrink-0">
-          <div className="w-8 h-8 rounded-full bg-zinc-950 text-white font-mono text-[11px] font-bold flex items-center justify-center">
-            {initials}
-          </div>
+          {thread.authorPhotoURL ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={thread.authorPhotoURL}
+              alt={thread.authorName}
+              className="w-8 h-8 rounded-full object-cover border border-slate-200"
+            />
+          ) : (
+            <div className="w-8 h-8 rounded-full bg-[#0E3C8C] text-white font-mono text-[11px] font-bold flex items-center justify-center">
+              {initials}
+            </div>
+          )}
           {(thread.comments.length > 0 || showReplyBox) && (
-            <div className="w-0.5 flex-1 bg-zinc-200 mt-2 rounded-full" />
+            <div className="w-0.5 flex-1 bg-slate-200 mt-2 rounded-full" />
           )}
         </div>
 
-        {/* Right Column: Main Thread Content */}
+        {/* Right Column */}
         <div className="min-w-0 flex-1 space-y-2">
-          {/* Author & Metadata */}
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs font-bold text-zinc-950 truncate">
-                  {thread.authorName}
+          <div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-xs font-extrabold text-slate-900 truncate">
+                {thread.authorName}
+              </span>
+              {thread.isOfficialCrew && (
+                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#0E3C8C] text-white font-mono text-[9px] font-bold">
+                  <ShieldCheck className="w-2.5 h-2.5" />
+                  RESMI · {(thread.crewRole ?? "PETUGAS").toUpperCase()}
                 </span>
-                {thread.isOfficialCrew && (
-                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-zinc-950 text-white font-mono text-[9px] font-bold">
-                    <ShieldCheck className="w-2.5 h-2.5" />
-                    RESMI · {(thread.crewRole ?? "PETUGAS").toUpperCase()}
-                  </span>
-                )}
-                <span className="text-[11px] text-zinc-400 truncate">
-                  {thread.authorHandle}
+              )}
+              <span className="text-[11px] text-slate-400 truncate">
+                {thread.authorHandle}
+              </span>
+              <span className="font-mono text-[10px] text-slate-400">
+                · {formatMinutesAgo(thread.minutesAgo)}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap mt-1">
+              <span className="font-mono text-[10px] font-extrabold px-1.5 py-0.5 rounded-md bg-[#0E3C8C] text-white">
+                K{thread.corridorCode}
+              </span>
+              {thread.stopName && (
+                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[#F3F6FB] text-slate-700 border border-slate-200">
+                  {thread.stopName}
                 </span>
-                <span className="font-mono text-[10px] text-zinc-400">
-                  · {formatMinutesAgo(thread.minutesAgo)}
+              )}
+              {thread.busCode && (
+                <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-[#EEF4FF] text-[#0E3C8C] border border-[#0E3C8C]/20">
+                  {thread.busCode}
                 </span>
-              </div>
-              <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-zinc-950 text-white">
-                  K{thread.corridorCode}
+              )}
+              <CategoryBadge thread={thread} />
+              {hype && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0E3C8C] text-white font-mono text-[9px] font-bold">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#F58220] animate-ping" />
+                  HYPE · {hypeScore}
                 </span>
-                {thread.stopName && (
-                  <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-700 border border-zinc-200">
-                    {thread.stopName}
-                  </span>
-                )}
-                {thread.busCode && (
-                  <span className="font-mono text-[10px] font-semibold px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-800 border border-zinc-200">
-                    {thread.busCode}
-                  </span>
-                )}
-                <CategoryBadge thread={thread} />
-                {hype && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-950 text-white font-mono text-[9px] font-bold">
-                    <span className="relative flex h-1.5 w-1.5">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75" />
-                      <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-white" />
-                    </span>
-                    HYPE · RAMAI ({hypeScore})
-                  </span>
-                )}
-              </div>
+              )}
             </div>
           </div>
 
-          {/* Title & Body */}
           <div>
-            <h3 className="text-xs font-bold text-zinc-950 leading-snug">
+            <h3 className="text-xs font-extrabold text-slate-900 leading-snug">
               {thread.title}
             </h3>
-            <p className="text-xs text-zinc-700 leading-relaxed mt-1">
+            <p className="text-xs text-slate-600 leading-relaxed mt-1">
               {thread.content}
             </p>
           </div>
 
           {/* Track A: Incident Verification Voting + Detour Shortcut */}
           {thread.category === "incident" && (
-            <div className="rounded-xl bg-zinc-50 border border-zinc-200 p-2.5 space-y-2">
-              <div className="flex items-center justify-between text-[10px] font-semibold text-zinc-500">
-                <span>Verifikasi Lapangan Penumpang</span>
-                <span className="font-mono">
-                  {thread.status === "resolved" ? "RESOLVED" : "AKTIF"}
+            <div className="rounded-xl bg-[#F3F6FB] border border-slate-200 p-2.5 space-y-2">
+              <div className="flex items-center justify-between text-[10px] font-bold text-slate-500">
+                <span>Verifikasi Lapangan Sahabat Tije</span>
+                <span className="font-mono text-[#0E3C8C]">
+                  {thread.status === "resolved" ? "SELESAI" : "AKTIF"}
                 </span>
               </div>
 
@@ -194,10 +242,10 @@ export function ThreadCard({
                 <button
                   type="button"
                   onClick={() => onVoteStillHappening(thread.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition ${
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
                     thread.userVotedStill
-                      ? "bg-zinc-950 text-white border-zinc-950"
-                      : "bg-white text-zinc-900 border-zinc-300 hover:bg-zinc-100"
+                      ? "bg-[#F58220] text-white border-[#F58220]"
+                      : "bg-white text-slate-800 border-slate-200 hover:border-[#F58220]"
                   }`}
                 >
                   Masih Terjadi ({thread.stillHappeningCount})
@@ -205,10 +253,10 @@ export function ThreadCard({
                 <button
                   type="button"
                   onClick={() => onVoteCleared(thread.id)}
-                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition ${
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition ${
                     thread.userVotedCleared
-                      ? "bg-zinc-950 text-white border-zinc-950"
-                      : "bg-white text-zinc-900 border-zinc-300 hover:bg-zinc-100"
+                      ? "bg-[#1BAC47] text-white border-[#1BAC47]"
+                      : "bg-white text-slate-800 border-slate-200 hover:border-[#1BAC47]"
                   }`}
                 >
                   Sudah Lancar ({thread.clearedCount})
@@ -220,12 +268,16 @@ export function ThreadCard({
                   <button
                     type="button"
                     onClick={() =>
-                      onOpenDetour(thread.corridorCode, thread.hubId)
+                      onOpenDetour(
+                        thread.corridorCode,
+                        thread.hubId,
+                        thread.coordinate
+                      )
                     }
-                    className="flex-1 py-1.5 px-2.5 rounded-lg bg-zinc-950 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 hover:bg-zinc-800 transition"
+                    className="flex-1 py-1.5 px-2.5 rounded-lg bg-[#0E3C8C] text-white text-[11px] font-bold flex items-center justify-center gap-1.5 hover:bg-[#0B2E6E] transition"
                   >
                     <GitBranch className="w-3.5 h-3.5" />
-                    Cari Rute Memutar / Transit
+                    TJari Rute Memutar
                   </button>
                   {thread.coordinate && (
                     <button
@@ -234,7 +286,7 @@ export function ThreadCard({
                         onViewOnMap(thread.coordinate!, thread.corridorCode)
                       }
                       aria-label="Lihat titik insiden di peta"
-                      className="py-1.5 px-2.5 rounded-lg bg-white border border-zinc-300 text-zinc-900 text-[11px] font-semibold flex items-center gap-1 hover:bg-zinc-100 transition"
+                      className="py-1.5 px-2.5 rounded-lg bg-white border border-slate-200 text-[#0E3C8C] text-[11px] font-bold flex items-center gap-1 hover:bg-[#EEF4FF] transition"
                     >
                       <MapPin className="w-3.5 h-3.5" />
                       Peta
@@ -245,18 +297,20 @@ export function ThreadCard({
             </div>
           )}
 
-          {/* Track B: Follow-Up Lifecycle Badge */}
+          {/* Track B: Follow-Up Status */}
           {followUpStatus && (
-            <div className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-zinc-50 border border-zinc-200 text-[11px]">
-              <span className="text-zinc-500 font-medium">
+            <div className="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-[#F3F6FB] border border-slate-200 text-[11px]">
+              <span className="text-slate-500 font-semibold">
                 Status Tindak Lanjut
               </span>
               <span
-                className={`font-semibold px-2 py-0.5 rounded-full text-[10px] ${
+                className={`font-bold px-2 py-0.5 rounded-full text-[10px] ${
                   followUpStatus === "Ramai Didukung" ||
                   followUpStatus === "Ditindaklanjuti"
-                    ? "bg-zinc-950 text-white"
-                    : "bg-zinc-200 text-zinc-900"
+                    ? "bg-[#0E3C8C] text-white"
+                    : followUpStatus === "Selesai"
+                      ? "bg-[#ECFDF5] text-[#047857]"
+                      : "bg-white text-slate-700 border border-slate-200"
                 }`}
               >
                 {followUpStatus}
@@ -264,15 +318,15 @@ export function ThreadCard({
             </div>
           )}
 
-          {/* Action Bar: Echo, Upvote, Reply */}
+          {/* Action Bar */}
           <div className="flex items-center gap-2 pt-1">
             <button
               type="button"
               onClick={() => onEcho(thread.id)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border transition ${
                 thread.userEchoed
-                  ? "bg-zinc-950 text-white border-zinc-950"
-                  : "bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-100"
+                  ? "bg-[#0E3C8C] text-white border-[#0E3C8C]"
+                  : "bg-white text-slate-600 border-slate-200 hover:border-[#0E3C8C]/40"
               }`}
             >
               <Repeat2 className="w-3.5 h-3.5" />
@@ -283,10 +337,10 @@ export function ThreadCard({
             <button
               type="button"
               onClick={() => onUpvote(thread.id)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border transition ${
                 thread.userUpvoted
-                  ? "bg-zinc-950 text-white border-zinc-950"
-                  : "bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-100"
+                  ? "bg-[#F58220] text-white border-[#F58220]"
+                  : "bg-white text-slate-600 border-slate-200 hover:border-[#F58220]/40"
               }`}
             >
               <ArrowBigUp className="w-3.5 h-3.5" />
@@ -296,84 +350,109 @@ export function ThreadCard({
             <button
               type="button"
               onClick={() => setShowReplyBox((v) => !v)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-white text-zinc-700 border border-zinc-200 hover:bg-zinc-100 transition"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white text-slate-600 border border-slate-200 hover:border-[#0E3C8C]/40 transition"
             >
               <MessageCircle className="w-3.5 h-3.5" />
               <span>Balas</span>
               <span className="font-mono">{thread.comments.length}</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => void handleShareThread()}
+              title="Bagikan kabar ke WhatsApp / X / Salin teks"
+              className={`ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border transition ${
+                sharedCopied
+                  ? "bg-[#1BAC47] text-white border-[#1BAC47]"
+                  : "bg-[#EEF4FF] text-[#0E3C8C] border-[#0E3C8C]/20 hover:bg-[#0E3C8C] hover:text-white"
+              }`}
+            >
+              {sharedCopied ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Disalin</span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Bagikan</span>
+                </>
+              )}
+            </button>
           </div>
 
           {/* Inline Reply Form */}
           {showReplyBox && (
-            <form onSubmit={handleReplySubmit} className="flex items-center gap-1.5 pt-1">
+            <form
+              onSubmit={handleReplySubmit}
+              className="flex items-center gap-1.5 pt-1"
+            >
               <input
                 type="text"
                 value={replyText}
                 onChange={(e) => setReplyText(e.target.value)}
                 placeholder="Tulis balasan lapangan..."
-                className="flex-1 rounded-xl bg-zinc-50 border border-zinc-300 px-2.5 py-1.5 text-xs text-zinc-950 focus:outline-none focus:border-zinc-950"
+                className="flex-1 rounded-xl bg-[#F3F6FB] border border-slate-200 px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:border-[#0E3C8C]"
               />
               <button
                 type="submit"
                 disabled={!replyText.trim()}
                 aria-label="Kirim balasan"
-                className="h-8 w-8 rounded-xl bg-zinc-950 text-white flex items-center justify-center disabled:opacity-40"
+                className="h-8 w-8 rounded-xl bg-[#0E3C8C] text-white flex items-center justify-center disabled:opacity-40"
               >
                 <Send className="w-3.5 h-3.5" />
               </button>
             </form>
           )}
 
-          {/* Nested 2-Level Replies with Thread Spine */}
+          {/* Nested Replies */}
           {thread.comments.length > 0 && (
             <div className="pt-2 space-y-2.5">
               {thread.comments.map((cmt) => (
                 <div
                   key={cmt.id}
-                  className="pl-3 border-l-2 border-zinc-200 space-y-1.5"
+                  className="pl-3 border-l-2 border-slate-200 space-y-1.5"
                 >
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[11px] font-bold text-zinc-950">
+                    <span className="text-[11px] font-bold text-slate-900">
                       {cmt.authorName}
                     </span>
                     {cmt.isModerator && (
-                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-zinc-950 text-white text-[9px] font-bold">
+                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#0E3C8C] text-white text-[9px] font-bold">
                         <ShieldCheck className="w-2.5 h-2.5" />
                         Moderator
                       </span>
                     )}
-                    <span className="font-mono text-[10px] text-zinc-400">
+                    <span className="font-mono text-[10px] text-slate-400">
                       {formatMinutesAgo(cmt.minutesAgo)}
                     </span>
                   </div>
-                  <p className="text-[11px] text-zinc-700 leading-relaxed">
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
                     {cmt.content}
                   </p>
 
-                  {/* Level-2 Nested Replies */}
                   {cmt.replies && cmt.replies.length > 0 && (
                     <div className="pt-1.5 space-y-2">
                       {cmt.replies.map((rep) => (
                         <div
                           key={rep.id}
-                          className="pl-3 border-l-2 border-zinc-300 space-y-1"
+                          className="pl-3 border-l-2 border-[#0E3C8C]/30 space-y-1"
                         >
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-[11px] font-bold text-zinc-950">
+                            <span className="text-[11px] font-bold text-slate-900">
                               {rep.authorName}
                             </span>
                             {rep.isModerator && (
-                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-zinc-950 text-white text-[9px] font-bold">
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#0E3C8C] text-white text-[9px] font-bold">
                                 <ShieldCheck className="w-2.5 h-2.5" />
                                 Moderator
                               </span>
                             )}
-                            <span className="font-mono text-[10px] text-zinc-400">
+                            <span className="font-mono text-[10px] text-slate-400">
                               {formatMinutesAgo(rep.minutesAgo)}
                             </span>
                           </div>
-                          <p className="text-[11px] text-zinc-700 leading-relaxed">
+                          <p className="text-[11px] text-slate-600 leading-relaxed">
                             {rep.content}
                           </p>
                         </div>

@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./globals.css";
+import { AuthProvider } from "@/lib/authContext";
 
 const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ["latin"],
@@ -18,9 +19,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "TJ PULSE 3D — Pusat Operasional, Armada 3D & Linimasa TransJakarta",
+  title: "tije · TJ PULSE 3D — Aplikasi TransJakarta, TJari Rute & Sahabat Tije",
   description:
-    "Pelacakan armada 3D 60fps, perencana rute transit memutar incident-aware, dan linimasa komunitas real-time 100% khusus ekosistem TransJakarta.",
+    "Aplikasi komuter, petugas armada, dan command center TransJakarta: peta armada 3D 60fps, TJari Rute anti-kendala, dan Sahabat Tije real-time.",
 };
 
 export const viewport: Viewport = {
@@ -28,7 +29,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   userScalable: false,
-  themeColor: "#09090B",
+  themeColor: "#0E3C8C",
 };
 
 export default function RootLayout({
@@ -41,8 +42,8 @@ export default function RootLayout({
       lang="id"
       className={`${plusJakartaSans.variable} ${jetbrainsMono.variable}`}
     >
-      <body className="font-sans antialiased bg-zinc-100 text-zinc-950 overflow-hidden selection:bg-zinc-950 selection:text-white">
-        {children}
+      <body className="font-sans antialiased bg-[#F3F6FB] text-slate-900 overflow-hidden selection:bg-[#0E3C8C] selection:text-white">
+        <AuthProvider>{children}</AuthProvider>
       </body>
     </html>
   );

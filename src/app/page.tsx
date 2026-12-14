@@ -1,15 +1,23 @@
 "use client";
 
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
-  Map,
+  Compass,
+  GitBranch,
+  Home,
   MessageSquareText,
   PenLine,
-  Radio,
   Search,
-  ShieldCheck,
+  User,
   X,
 } from "lucide-react";
 import type {
@@ -24,7 +32,6 @@ import type {
   SocialThread,
   ThreadCategory,
   TjCorridor,
-  UserProfile,
 } from "@/types/tj";
 import { INITIAL_THREADS, TJ_CORRIDORS, TJ_HUBS } from "@/data/mockTjData";
 import {
@@ -43,17 +50,19 @@ import { getEscalatedIncidents } from "@/lib/hypeEngine";
 import {
   DEFAULT_USER_PROFILE,
   getInitials,
-  hydrateUserProfileFromFirestore,
   incrementUserStat,
   loadCustomUserThreads,
-  loadUserProfile,
   saveCustomUserThreads,
 } from "@/lib/userProfileStore";
 import {
   findBestTjRoute,
   getSuggestedDetourPair,
 } from "@/lib/tjTransitRouter";
+import { dispatchAppNotification } from "@/lib/notificationStore";
+import { useAuth } from "@/lib/authContext";
+import { RoleGuard } from "@/components/auth/RoleGuard";
 import { TjPulseLogo } from "@/components/navigation/TjPulseLogo";
+import { NotificationCenter } from "@/components/notifications/NotificationCenter";
 import {
   SpatialMap3D,
   type LiveGpsOverride,
@@ -67,14 +76,16 @@ import { SocialFeedView } from "@/components/feed/SocialFeedView";
 import { CreateThreadModal } from "@/components/modals/CreateThreadModal";
 
 const SNAP_HEIGHT_CLASS: Record<SnapState, string> = {
-  peek: "h-[16vh]",
-  half: "h-[50vh]",
+  peek: "h-[20vh]",
+  half: "h-[54vh]",
   full: "h-[88vh]",
 };
 
 function TjPulseWorkspace() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { profile, updateProfile } = useAuth();
+  const activeProfile = profile ?? DEFAULT_USER_PROFILE;
 
   const tabParam = searchParams.get("tab");
   const activeTab: ActiveTab = tabParam === "feed" ? "feed" : "routes";
@@ -89,18 +100,11 @@ function TjPulseWorkspace() {
   const [crewBroadcasts, setCrewBroadcasts] = useState<
     Record<string, BusCrewBroadcast>
   >({});
-  const [userProfile, setUserProfile] =
-    useState<UserProfile>(DEFAULT_USER_PROFILE);
 
-  // Hydrate persisted commuter profile, unified threads & live crew broadcasts + real-time Cloud Firestore sync
+  // Sync threads & crew broadcasts in real time via Cloud Firestore
   useEffect(() => {
-    setUserProfile(loadUserProfile());
     setCrewBroadcasts(loadCrewBroadcasts());
     setThreads(loadMergedThreads());
-
-    void hydrateUserProfileFromFirestore().then((cloudProfile) => {
-      setUserProfile(cloudProfile);
-    });
 
     const syncBroadcasts = () => setCrewBroadcasts(loadCrewBroadcasts());
     const syncThreads = () => setThreads(loadMergedThreads());
@@ -126,7 +130,7 @@ function TjPulseWorkspace() {
     };
   }, []);
 
-  // Hydrate full 241-route official TransJakarta GTFS dataset on client mount
+  // Hydrate full 211-route official TransJakarta GTFS dataset on client mount
   useEffect(() => {
     let cancelled = false;
     fetch("/data/gtfs-corridors.json")
@@ -144,12 +148,13 @@ function TjPulseWorkspace() {
         }
       })
       .catch(() => {
-        // Fallback smoothly to initial 6 core corridors
+        // fallback cleanly
       });
     return () => {
       cancelled = true;
     };
   }, []);
+
   const [feedCategoryPreset, setFeedCategoryPreset] = useState<
     "all" | ThreadCategory
   >("all");
@@ -171,11 +176,14 @@ function TjPulseWorkspace() {
     seq: number;
   } | null>(null);
 
-  // Transit Detour Planner State
+  // Transit Detour Planner State ("TJari Rute")
   const [showDetourPlanner, setShowDetourPlanner] = useState(false);
-  const [originHubId, setOriginHubId] = useState<HubId>("HUB_BLOK_M");
+  const [detourSourceCorridor, setDetourSourceCorridor] = useState<
+    string | null
+  >(null);
+  const [originHubId, setOriginHubId] = useState<string>("HUB_BLOK_M");
   const [destinationHubId, setDestinationHubId] =
-    useState<HubId>("HUB_BALAI_KOTA");
+    useState<string>("HUB_BALAI_KOTA");
   const [avoidIncidents, setAvoidIncidents] = useState(true);
 
   // Create Thread Modal State
@@ -190,7 +198,7 @@ function TjPulseWorkspace() {
     category: "incident",
   });
 
-  // Deep-link support from /crew ("Lihat di Peta -> /?corridor=1&bus=bus-1-TJ-0412")
+  // Deep-link query support
   const queryCorridor = searchParams.get("corridor");
   const queryBus = searchParams.get("bus");
   useEffect(() => {
@@ -204,7 +212,6 @@ function TjPulseWorkspace() {
     }
   }, [queryCorridor, queryBus]);
 
-  // Touch drag tracking for mobile bottom-sheet
   const dragStartYRef = useRef<number | null>(null);
 
   const setActiveTab = useCallback(
@@ -219,13 +226,11 @@ function TjPulseWorkspace() {
     [threads]
   );
 
-  // Reactive escalated incidents for Obsidian Incident Banner
   const escalatedIncidents = useMemo(
     () => getEscalatedIncidents(liveThreads),
     [liveThreads]
   );
 
-  // Reactive Dijkstra itinerary (recomputes automatically when threads or corridors change!)
   const activeItinerary = useMemo(() => {
     if (!showDetourPlanner) return null;
     return findBestTjRoute(
@@ -244,12 +249,22 @@ function TjPulseWorkspace() {
     avoidIncidents,
   ]);
 
+  const normalItinerary = useMemo(() => {
+    if (!showDetourPlanner) return null;
+    return findBestTjRoute(
+      corridors,
+      liveThreads,
+      originHubId,
+      destinationHubId,
+      false
+    );
+  }, [showDetourPlanner, corridors, liveThreads, originHubId, destinationHubId]);
+
   const selectedCorridor = useMemo(
     () => corridors.find((c) => c.code === selectedCorridorCode) ?? null,
     [corridors, selectedCorridorCode]
   );
 
-  // Handlers
   const handleSelectCorridor = useCallback(
     (code: string | null) => {
       setSelectedBusId(null);
@@ -291,18 +306,25 @@ function TjPulseWorkspace() {
   }, []);
 
   const handleOpenDetourForIncident = useCallback(
-    (corridorCode: string, hubId?: HubId) => {
-      const pair = getSuggestedDetourPair(corridorCode, hubId);
+    (corridorCode: string, hubId?: HubId, coordinate?: LngLat) => {
+      const pair = getSuggestedDetourPair(
+        corridorCode,
+        hubId,
+        coordinate,
+        corridors
+      );
       setOriginHubId(pair.originHubId);
       setDestinationHubId(pair.destinationHubId);
+      setDetourSourceCorridor(corridorCode);
       setAvoidIncidents(true);
+      setSelectedCorridorCode(null);
       setSelectedBusId(null);
       setBusTelemetry(null);
       setShowDetourPlanner(true);
       setActiveTab("routes");
       setSnapState("half");
     },
-    [setActiveTab]
+    [corridors, setActiveTab]
   );
 
   const handleSelectIncidentPin = useCallback(
@@ -335,8 +357,10 @@ function TjPulseWorkspace() {
         stopName: draft.stopName ?? hub?.name,
         busCode: draft.busCode,
         coordinate: draft.coordinate ?? hub?.coordinate,
-        authorName: userProfile.name,
-        authorHandle: userProfile.handle,
+        authorName: activeProfile.name,
+        authorHandle: activeProfile.handle,
+        authorUid: activeProfile.uid,
+        authorPhotoURL: activeProfile.photoURL,
         title: draft.title,
         content: draft.content,
         minutesAgo: 0,
@@ -357,9 +381,28 @@ function TjPulseWorkspace() {
       void syncThreadToFirestore(newThread);
       const existingCustom = loadCustomUserThreads();
       saveCustomUserThreads([newThread, ...existingCustom]);
+      if (newThread.category === "incident") {
+        void dispatchAppNotification({
+          targetUid: "ALL",
+          type: "hype_incident",
+          corridorCode: newThread.corridorCode,
+          title: `Kendala Baru · Koridor ${newThread.corridorCode}${newThread.stopName ? ` (${newThread.stopName})` : ""}`,
+          body: `${newThread.title} — ${newThread.content}`,
+          threadId: newThread.id,
+          hubId: newThread.hubId,
+          coordinate: newThread.coordinate,
+          actorName: activeProfile.name,
+        });
+      }
       setActiveTab("feed");
     },
-    [setActiveTab, userProfile.handle, userProfile.name]
+    [
+      setActiveTab,
+      activeProfile.handle,
+      activeProfile.name,
+      activeProfile.photoURL,
+      activeProfile.uid,
+    ]
   );
 
   const handleEcho = useCallback((threadId: string) => {
@@ -377,10 +420,24 @@ function TjPulseWorkspace() {
         return updated;
       });
       saveAllThreads(next);
-      if (updated) void syncThreadToFirestore(updated);
+      if (updated) {
+        void syncThreadToFirestore(updated);
+        const echoedThread = updated as SocialThread;
+        if (echoedThread.userEchoed && echoedThread.authorUid) {
+          void dispatchAppNotification({
+            targetUid: echoedThread.authorUid,
+            type: "thread_echo",
+            corridorCode: echoedThread.corridorCode,
+            title: `${activeProfile.name} meng-Echo kabarmu di Koridor ${echoedThread.corridorCode}`,
+            body: `"${echoedThread.title}" kini dikonfirmasi ${echoedThread.echoCount} penumpang.`,
+            threadId: echoedThread.id,
+            actorName: activeProfile.name,
+          });
+        }
+      }
       return next;
     });
-  }, []);
+  }, [activeProfile.name]);
 
   const handleUpvote = useCallback((threadId: string) => {
     setThreads((prev) => {
@@ -397,56 +454,108 @@ function TjPulseWorkspace() {
         return updated;
       });
       saveAllThreads(next);
-      if (updated) void syncThreadToFirestore(updated);
+      if (updated) {
+        void syncThreadToFirestore(updated);
+        const echoedThread = updated as SocialThread;
+        if (echoedThread.userEchoed && echoedThread.authorUid) {
+          void dispatchAppNotification({
+            targetUid: echoedThread.authorUid,
+            type: "thread_echo",
+            corridorCode: echoedThread.corridorCode,
+            title: `${activeProfile.name} meng-Echo kabarmu di Koridor ${echoedThread.corridorCode}`,
+            body: `"${echoedThread.title}" kini dikonfirmasi ${echoedThread.echoCount} penumpang.`,
+            threadId: echoedThread.id,
+            actorName: activeProfile.name,
+          });
+        }
+      }
       return next;
     });
-  }, []);
+  }, [activeProfile.name]);
 
-  const handleVoteStillHappening = useCallback((threadId: string) => {
-    setUserProfile(incrementUserStat("verificationsCount"));
-    setThreads((prev) => {
-      let updated: SocialThread | null = null;
-      const next = prev.map((t) => {
-        if (t.id !== threadId) return t;
-        const nextStill = t.stillHappeningCount + 1;
-        updated = {
-          ...t,
-          stillHappeningCount: nextStill,
-          userVotedStill: true,
-          status: (t.clearedCount > nextStill ? "resolved" : "active") as
-            | "resolved"
-            | "active",
-        };
-        return updated;
+  const handleVoteStillHappening = useCallback(
+    (threadId: string) => {
+      updateProfile(incrementUserStat("verificationsCount", activeProfile));
+      setThreads((prev) => {
+        let updated: SocialThread | null = null;
+        const next = prev.map((t) => {
+          if (t.id !== threadId) return t;
+          const nextStill = t.stillHappeningCount + 1;
+          updated = {
+            ...t,
+            stillHappeningCount: nextStill,
+            userVotedStill: true,
+            status: (t.clearedCount > nextStill ? "resolved" : "active") as
+              | "resolved"
+              | "active",
+          };
+          return updated;
+        });
+        saveAllThreads(next);
+        if (updated) {
+          void syncThreadToFirestore(updated);
+          const resolvedThread = updated as SocialThread;
+          if (resolvedThread.status === "resolved") {
+            void dispatchAppNotification({
+              targetUid: "ALL",
+              type: "incident_resolved",
+              corridorCode: resolvedThread.corridorCode,
+              title: `Sudah Lancar · Koridor ${resolvedThread.corridorCode}`,
+              body: `Kendala "${resolvedThread.title}" diverifikasi sudah lancar oleh Sahabat Tije. Jalur kembali normal.`,
+              threadId: resolvedThread.id,
+              hubId: resolvedThread.hubId,
+              coordinate: resolvedThread.coordinate,
+              actorName: activeProfile.name,
+            });
+          }
+        }
+        return next;
       });
-      saveAllThreads(next);
-      if (updated) void syncThreadToFirestore(updated);
-      return next;
-    });
-  }, []);
+    },
+    [activeProfile, updateProfile]
+  );
 
-  const handleVoteCleared = useCallback((threadId: string) => {
-    setUserProfile(incrementUserStat("verificationsCount"));
-    setThreads((prev) => {
-      let updated: SocialThread | null = null;
-      const next = prev.map((t) => {
-        if (t.id !== threadId) return t;
-        const nextCleared = t.clearedCount + 1;
-        updated = {
-          ...t,
-          clearedCount: nextCleared,
-          userVotedCleared: true,
-          status: (nextCleared > t.stillHappeningCount
-            ? "resolved"
-            : "active") as "resolved" | "active",
-        };
-        return updated;
+  const handleVoteCleared = useCallback(
+    (threadId: string) => {
+      updateProfile(incrementUserStat("verificationsCount", activeProfile));
+      setThreads((prev) => {
+        let updated: SocialThread | null = null;
+        const next = prev.map((t) => {
+          if (t.id !== threadId) return t;
+          const nextCleared = t.clearedCount + 1;
+          updated = {
+            ...t,
+            clearedCount: nextCleared,
+            userVotedCleared: true,
+            status: (nextCleared > t.stillHappeningCount
+              ? "resolved"
+              : "active") as "resolved" | "active",
+          };
+          return updated;
+        });
+        saveAllThreads(next);
+        if (updated) {
+          void syncThreadToFirestore(updated);
+          const resolvedThread = updated as SocialThread;
+          if (resolvedThread.status === "resolved") {
+            void dispatchAppNotification({
+              targetUid: "ALL",
+              type: "incident_resolved",
+              corridorCode: resolvedThread.corridorCode,
+              title: `Sudah Lancar · Koridor ${resolvedThread.corridorCode}`,
+              body: `Kendala "${resolvedThread.title}" diverifikasi sudah lancar oleh Sahabat Tije. Jalur kembali normal.`,
+              threadId: resolvedThread.id,
+              hubId: resolvedThread.hubId,
+              coordinate: resolvedThread.coordinate,
+              actorName: activeProfile.name,
+            });
+          }
+        }
+        return next;
       });
-      saveAllThreads(next);
-      if (updated) void syncThreadToFirestore(updated);
-      return next;
-    });
-  }, []);
+    },
+    [activeProfile, updateProfile]
+  );
 
   const handleAddComment = useCallback(
     (threadId: string, content: string) => {
@@ -460,8 +569,8 @@ function TjPulseWorkspace() {
               ...t.comments,
               {
                 id: `cmt-${Date.now().toString(36)}`,
-                authorName: userProfile.name,
-                authorHandle: userProfile.handle,
+                authorName: activeProfile.name,
+                authorHandle: activeProfile.handle,
                 content,
                 minutesAgo: 0,
                 upvotesCount: 1,
@@ -471,23 +580,37 @@ function TjPulseWorkspace() {
           return updated;
         });
         saveAllThreads(next);
-        if (updated) void syncThreadToFirestore(updated);
+        if (updated) {
+          void syncThreadToFirestore(updated);
+          const repliedThread = updated as SocialThread;
+          if (repliedThread.authorUid) {
+            void dispatchAppNotification({
+              targetUid: repliedThread.authorUid,
+              type: "thread_reply",
+              corridorCode: repliedThread.corridorCode,
+              title: `${activeProfile.name} membalas utasmu (K${repliedThread.corridorCode})`,
+              body: content,
+              threadId: repliedThread.id,
+              actorName: activeProfile.name,
+            });
+          }
+        }
         return next;
       });
     },
-    [userProfile.handle, userProfile.name]
+    [activeProfile.handle, activeProfile.name]
   );
 
   const handleUpdateLiveGps = useCallback(
     (override: LiveGpsOverride | null) => {
       setLiveGpsOverride((prev) => {
         if (!prev && override) {
-          setUserProfile(incrementUserStat("liveGpsSessions"));
+          updateProfile(incrementUserStat("liveGpsSessions", activeProfile));
         }
         return override;
       });
     },
-    []
+    [activeProfile, updateProfile]
   );
 
   const cycleSnapState = () => {
@@ -513,9 +636,11 @@ function TjPulseWorkspace() {
     }
   };
 
+  const firstName = activeProfile.name.split(" ")[0] || "Sahabat";
+
   return (
-    <main className="relative w-full h-[100dvh] overflow-hidden bg-zinc-100">
-      {/* Full-Bleed 3D White-Clay Spatial Map */}
+    <main className="relative w-full h-[100dvh] overflow-hidden bg-[#F3F6FB]">
+      {/* Full-Bleed 3D / 2D Spatial Map */}
       <SpatialMap3D
         corridors={corridors}
         threads={liveThreads}
@@ -535,76 +660,71 @@ function TjPulseWorkspace() {
         onClearItinerary={() => setShowDetourPlanner(false)}
       />
 
-      {/* Top Floating Monochrome Glass Brand Bar */}
-      <header className="fixed top-3 left-3.5 right-3.5 md:right-auto md:w-[440px] md:left-5 z-30 glass-surface rounded-2xl px-3 py-2 flex items-center justify-between gap-2">
+      {/* Top Official TIJE Brand Bar (User Portal ONLY — zero crew/admin buttons!) */}
+      <header className="fixed top-3 left-3.5 right-3.5 md:right-auto md:w-[440px] md:left-5 z-40 glass-surface rounded-2xl px-3.5 py-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <TjPulseLogo size={34} className="shrink-0" />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <h1 className="text-sm font-extrabold tracking-tight text-zinc-950 truncate">
-                TJ PULSE 3D
-              </h1>
-              <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded bg-zinc-950 text-white shrink-0">
-                100% TJ
+              <span className="text-base font-extrabold italic tracking-tight text-[#0E3C8C]">
+                tije
+              </span>
+              <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-[#EEF4FF] text-[#0E3C8C] border border-[#0E3C8C]/15 shrink-0">
+                JakLingko
               </span>
             </div>
-            <p className="text-[10px] text-zinc-500 font-medium truncate">
-              Armada 3D · Transit Detour · Linimasa Hype
+            <p className="text-[10px] text-slate-500 font-medium truncate">
+              TransJakarta · Peta 3D &amp; Sahabat Tije
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <Link
-            href="/admin"
-            title="Dashboard Admin & Moderator"
-            aria-label="Buka dashboard admin"
-            className="h-8 w-8 rounded-xl bg-white border border-zinc-300 text-zinc-900 inline-flex items-center justify-center hover:bg-zinc-950 hover:text-white hover:border-zinc-950 active:scale-95 transition shrink-0"
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-          </Link>
-
-          <Link
-            href="/crew"
-            title="Panel Petugas Armada (Pramudi & Pramugara)"
-            aria-label="Buka panel petugas armada"
-            className="h-8 px-2.5 rounded-xl bg-white border border-zinc-300 text-zinc-900 text-[11px] font-bold inline-flex items-center gap-1 hover:bg-zinc-950 hover:text-white hover:border-zinc-950 active:scale-95 transition shrink-0"
-          >
-            <Radio className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Petugas</span>
-          </Link>
-
-          <button
-            type="button"
-            onClick={() => {
-              setModalPrefill({
-                corridorCode: selectedCorridorCode ?? "1",
-                busCode: busTelemetry?.busCode ?? "",
-                category: "incident",
-              });
-              setModalOpen(true);
+        {/* Right Actions: Real-Time Notification Bell + User Profile Avatar */}
+        <div className="flex items-center gap-2 shrink-0">
+          <NotificationCenter
+            profile={activeProfile}
+            corridors={corridors}
+            onUpdateProfile={updateProfile}
+            onOpenIncidentMap={handleViewOnMap}
+            onOpenDetour={handleOpenDetourForIncident}
+            onOpenFeed={() => {
+              setSelectedBusId(null);
+              setBusTelemetry(null);
+              setActiveTab("feed");
+              setSnapState("half");
             }}
-            className="px-3 py-1.5 rounded-xl bg-zinc-950 text-white text-xs font-bold flex items-center gap-1.5 hover:bg-zinc-800 active:scale-95 transition shrink-0"
-          >
-            <PenLine className="w-3.5 h-3.5" />
-            <span>Lapor</span>
-          </button>
+            onSelectCorridor={(code) => handleSelectCorridor(code)}
+          />
 
           <Link
             href="/profile"
-            title={`Profil Komuter (${userProfile.name})`}
-            aria-label="Buka halaman profil komuter"
-            className="h-8 w-8 rounded-xl bg-white border border-zinc-300 text-zinc-950 font-mono text-[11px] font-extrabold flex items-center justify-center hover:bg-zinc-950 hover:text-white hover:border-zinc-950 active:scale-95 transition shrink-0"
+            title={`Akun ${activeProfile.name}`}
+            aria-label="Buka halaman akun pengguna"
+            className="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full bg-[#F3F6FB] hover:bg-[#EEF4FF] border border-slate-200 transition shrink-0"
           >
-            {getInitials(userProfile.name)}
+            {activeProfile.photoURL ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={activeProfile.photoURL}
+                alt={activeProfile.name}
+                className="w-7 h-7 rounded-full object-cover border border-[#0E3C8C]/20"
+              />
+            ) : (
+              <span className="w-7 h-7 rounded-full bg-[#0E3C8C] text-white font-mono text-[10px] font-extrabold flex items-center justify-center">
+                {getInitials(activeProfile.name)}
+              </span>
+            )}
+            <span className="text-xs font-bold text-[#0E3C8C] max-w-[82px] truncate hidden sm:inline">
+              {firstName}
+            </span>
           </Link>
         </div>
       </header>
 
-      {/* Mobile Draggable Bottom-Sheet (< md) -> Desktop Floating Left Glass Panel (>= md) */}
+      {/* Mobile Draggable Bottom-Sheet (< md) -> Desktop Floating Left TIJE App Panel (>= md) */}
       <section
-        aria-label="Panel Navigasi & Linimasa TJ Pulse"
-        className={`fixed bottom-0 left-0 right-0 z-30 glass-surface rounded-t-3xl flex flex-col transition-[height] duration-300 ease-out ${SNAP_HEIGHT_CLASS[snapState]} md:fixed md:left-5 md:top-20 md:bottom-5 md:right-auto md:w-[440px] md:h-auto md:rounded-3xl`}
+        aria-label="Panel Navigasi Tije TransJakarta"
+        className={`fixed bottom-0 left-0 right-0 z-30 bg-white/97 backdrop-blur-xl border border-slate-200/90 shadow-[0_12px_40px_rgba(14,60,140,0.14)] rounded-t-3xl flex flex-col overflow-hidden transition-[height] duration-300 ease-out ${SNAP_HEIGHT_CLASS[snapState]} md:fixed md:left-5 md:top-[76px] md:bottom-5 md:right-auto md:w-[440px] md:h-auto md:rounded-3xl`}
       >
         {/* Mobile Drag Handle Bar */}
         <div
@@ -619,11 +739,22 @@ function TjPulseWorkspace() {
           aria-label="Ubah tinggi panel"
           className="md:hidden w-full pt-2.5 pb-1.5 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing shrink-0"
         >
-          <span className="w-10 h-1 rounded-full bg-zinc-400/80" />
+          <span className="w-10 h-1 rounded-full bg-slate-300" />
         </div>
 
-        {/* Sticky Sheet Header (Banner + Search + Segmented Control) */}
-        <div className="px-3.5 pt-1 md:pt-3.5 pb-2.5 space-y-2.5 border-b border-zinc-200/70 shrink-0">
+        {/* Official TIJE Greeting + Search Header (matches reference "Halo ratih, Mau pergi ke mana hari ini?") */}
+        <div className="px-4 pt-1 md:pt-4 pb-3 space-y-2.5 border-b border-slate-100 shrink-0">
+          {!selectedBusId && !showDetourPlanner && !selectedCorridor && (
+            <div className="space-y-0.5">
+              <div className="text-sm font-extrabold text-[#0E3C8C]">
+                Halo <span className="text-[#F58220]">{firstName},</span>
+              </div>
+              <h1 className="text-base font-extrabold text-[#0E3C8C] tracking-tight leading-snug">
+                Mau pergi ke mana hari ini?
+              </h1>
+            </div>
+          )}
+
           {escalatedIncidents.length > 0 && (
             <IncidentBanner
               incidents={escalatedIncidents}
@@ -632,70 +763,38 @@ function TjPulseWorkspace() {
             />
           )}
 
-          {/* Global Search Bar */}
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={
-                activeTab === "routes"
-                  ? "Cari koridor, halte BRT, atau jalur TJ..."
-                  : "Cari kabar lapangan, koridor, atau kode bus..."
-              }
-              className="w-full rounded-xl bg-white/90 border border-zinc-200 pl-8 pr-8 py-2 text-xs text-zinc-950 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-950"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                aria-label="Bersihkan pencarian"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-900"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {/* Pill Segmented Control (?tab=routes vs ?tab=feed) */}
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-zinc-200/75">
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab("routes");
-              }}
-              className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition ${
-                activeTab === "routes"
-                  ? "glass-obsidian text-white"
-                  : "text-zinc-700 hover:text-zinc-950"
-              }`}
-            >
-              <Map className="w-3.5 h-3.5" />
-              Info &amp; Rute TJ
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedBusId(null);
-                setBusTelemetry(null);
-                setActiveTab("feed");
-              }}
-              className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition ${
-                activeTab === "feed"
-                  ? "glass-obsidian text-white"
-                  : "text-zinc-700 hover:text-zinc-950"
-              }`}
-            >
-              <MessageSquareText className="w-3.5 h-3.5" />
-              Linimasa &amp; Kabar
-            </button>
-          </div>
+          {/* Clean TIJE Search Bar */}
+          {!selectedBusId && (
+            <div className="relative">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={
+                  activeTab === "routes"
+                    ? "Cari Harmoni, Blok M, Koridor 1..."
+                    : "Cari kabar lapangan, koridor, atau kode bus..."
+                }
+                className="w-full rounded-2xl bg-[#F3F6FB] border border-slate-200 pl-3.5 pr-10 py-2.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E3C8C] focus:bg-white transition"
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Bersihkan pencarian"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#0E3C8C]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              ) : (
+                <Search className="w-4 h-4 text-[#0E3C8C] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              )}
+            </div>
+          )}
         </div>
 
         {/* Scrollable Sheet Content */}
-        <div className="flex-1 overflow-y-auto px-3.5 pt-3 no-scrollbar">
+        <div className="flex-1 overflow-y-auto px-4 pt-3 no-scrollbar bg-[#F8FAFD]">
           {selectedBusId && busTelemetry ? (
             <BusLiveDetailSheet
               telemetry={busTelemetry}
@@ -714,10 +813,13 @@ function TjPulseWorkspace() {
           ) : activeTab === "routes" ? (
             showDetourPlanner ? (
               <TransitDetourPlanner
+                corridors={corridors}
                 originHubId={originHubId}
                 destinationHubId={destinationHubId}
                 avoidIncidents={avoidIncidents}
+                disruptedCorridorCode={detourSourceCorridor}
                 itinerary={activeItinerary}
+                normalItinerary={normalItinerary}
                 onChangeOrigin={setOriginHubId}
                 onChangeDestination={setDestinationHubId}
                 onSwap={() => {
@@ -725,7 +827,17 @@ function TjPulseWorkspace() {
                   setDestinationHubId(originHubId);
                 }}
                 onToggleAvoidIncidents={setAvoidIncidents}
-                onClose={() => setShowDetourPlanner(false)}
+                onFocusPoint={(coord) =>
+                  setFocusRequest((prev) => ({
+                    coord,
+                    zoom: 15.5,
+                    seq: (prev?.seq ?? 0) + 1,
+                  }))
+                }
+                onClose={() => {
+                  setShowDetourPlanner(false);
+                  setDetourSourceCorridor(null);
+                }}
               />
             ) : selectedCorridor ? (
               <CorridorDetailView
@@ -746,6 +858,8 @@ function TjPulseWorkspace() {
                 selectedCorridorCode={selectedCorridorCode}
                 onSelectCorridor={(code) => handleSelectCorridor(code)}
                 onOpenDetourPlanner={() => {
+                  setDetourSourceCorridor(null);
+                  setSelectedCorridorCode(null);
                   setShowDetourPlanner(true);
                   setSnapState("half");
                 }}
@@ -780,6 +894,105 @@ function TjPulseWorkspace() {
             />
           )}
         </div>
+
+        {/* Official TIJE Bottom Navigation Bar with Center Orange Floating CTA */}
+        <nav
+          aria-label="Navigasi Utama Tije"
+          className="relative bg-white border-t border-slate-200 px-2 py-1.5 grid grid-cols-5 items-center shrink-0"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedBusId(null);
+              setBusTelemetry(null);
+              setShowDetourPlanner(false);
+              setActiveTab("routes");
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition ${
+              activeTab === "routes" && !showDetourPlanner
+                ? "text-[#0E3C8C]"
+                : "text-slate-400 hover:text-slate-600"
+            }`}
+          >
+            <Home className="w-4 h-4" />
+            <span className="text-[10px] font-bold">Beranda</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedBusId(null);
+              setBusTelemetry(null);
+              setSelectedCorridorCode(null);
+              setShowDetourPlanner(true);
+              setActiveTab("routes");
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition ${
+              activeTab === "routes" && showDetourPlanner
+                ? "text-[#0E3C8C]"
+                : "text-slate-400 hover:text-slate-600"
+            }`}
+          >
+            <GitBranch className="w-4 h-4" />
+            <span className="text-[10px] font-bold">TJari Rute</span>
+          </button>
+
+          {/* Center Iconic TIJE Orange Circular Action Button */}
+          <div className="flex flex-col items-center justify-center -mt-5">
+            <button
+              type="button"
+              onClick={() => {
+                setModalPrefill({
+                  corridorCode: selectedCorridorCode ?? "1",
+                  busCode: busTelemetry?.busCode ?? "",
+                  category: "incident",
+                });
+                setModalOpen(true);
+              }}
+              aria-label="Lapor kabar lapangan"
+              className="w-12 h-12 rounded-full bg-[#F58220] hover:bg-[#E07112] text-white flex items-center justify-center shadow-[0_6px_18px_rgba(245,130,32,0.45)] border-4 border-white active:scale-95 transition"
+            >
+              <PenLine className="w-5 h-5" />
+            </button>
+            <span className="text-[9px] font-extrabold text-[#F58220] mt-0.5">
+              Lapor
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedBusId(null);
+              setBusTelemetry(null);
+              setActiveTab("feed");
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition ${
+              activeTab === "feed"
+                ? "text-[#0E3C8C]"
+                : "text-slate-400 hover:text-slate-600"
+            }`}
+          >
+            <MessageSquareText className="w-4 h-4" />
+            <span className="text-[10px] font-bold">Sahabat Tije</span>
+          </button>
+
+          <Link
+            href="/profile"
+            className="flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl text-slate-400 hover:text-[#0E3C8C] transition"
+          >
+            {activeProfile.photoURL ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={activeProfile.photoURL}
+                alt={activeProfile.name}
+                className="w-4 h-4 rounded-full object-cover"
+              />
+            ) : (
+              <User className="w-4 h-4" />
+            )}
+            <span className="text-[10px] font-bold">Akun</span>
+          </Link>
+        </nav>
       </section>
 
       {/* Report / Thread Creation Modal */}
@@ -792,14 +1005,21 @@ function TjPulseWorkspace() {
         onClose={() => setModalOpen(false)}
         onSubmit={handleCreateThread}
       />
+
+      {/* Hidden icon reference to keep unused-import clean */}
+      <span className="sr-only">
+        <Compass className="w-0 h-0" />
+      </span>
     </main>
   );
 }
 
 export default function HomePage() {
   return (
-    <Suspense fallback={null}>
-      <TjPulseWorkspace />
-    </Suspense>
+    <RoleGuard allowedRoles={["user"]}>
+      <Suspense fallback={null}>
+        <TjPulseWorkspace />
+      </Suspense>
+    </RoleGuard>
   );
 }

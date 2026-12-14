@@ -1,31 +1,51 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model (TJ PULSE 3D — Firebase Project: data-pahri)
+// Assumed Data Model (TJ PULSE 3D / Tije — Firebase Project: data-pahri)
 // ===============================================================
 //
-// Authentication: Firebase Anonymous Auth enabled (request.auth.uid).
+// Authentication: Firebase Auth (Google Sign-In + anonymous fallback for public feed sync).
+// Role-Based Access Control (RBAC):
+//   - Role stored at profiles/{uid}.role ('user' | 'crew' | 'admin')
+//   - NOTE (Prototype Caveat): Owner create/update currently allows setting `role`
+//     to support client-side `/login` access-code role switching. Before launching
+//     broadly to production, move access-code verification server-side (Cloud Function
+//     / API route) and enforce roles via Firebase Auth Custom Claims so clients
+//     cannot self-assign 'crew' or 'admin'.
 //
 // Collection: profiles/{uid}
 // Document ID: Firebase Auth UID (matches request.auth.uid)
+// Read: Owner or Admin (protects PII like `email` from non-admin users)
 // Fields:
+//   - uid: string (optional, immutable, == uid) - Owner UID
+//   - email: string (optional, 0..120 chars, valid email if non-empty) - Google account email (PII)
+//   - photoURL: string (optional, 0..500 chars, valid http(s) URL if non-empty) - Avatar URL
+//   - role: string (required, enum: 'user' | 'crew' | 'admin') - RBAC role
 //   - name: string (required, 1..80 chars) - Commuter display name
 //   - handle: string (required, 1..40 chars) - Commuter @handle
 //   - primaryCorridor: string (required, 1..16 chars) - Preferred TJ corridor code
 //   - liveGpsSessions: int (required, 0..1000000) - Count of live GPS shares
 //   - verificationsCount: int (required, 0..1000000) - Count of incident verifications
-//   - roleTitle: string (optional, 0..120 chars) - Commuter subtitle
+//   - roleTitle: string (optional, 0..120 chars) - Commuter/staff subtitle
 //   - joinedLabel: string (optional, 0..60 chars) - Display join label
-//   - uid: string (optional, immutable, == uid) - Owner UID
-//   - ownedThreadIds: list (optional, max 200 items) - Authored thread IDs
-//   - customThreadIds: list (optional, max 200 items) - Custom thread IDs
+//   - ownedThreadIds: list (optional, max 200 items, string elements) - Authored thread IDs
+//   - customThreadIds: list (optional, max 200 items, string elements) - Custom thread IDs
 //   - createdAt: timestamp|int (optional, immutable if set) - Creation timestamp
 //   - updatedAt: timestamp|int (optional) - Last update timestamp
-//   - updatedAtMs: int (optional, >= 0) - Client epoch ms
+//   - createdAtMs: int (optional, 0..9999999999999, immutable if set) - Client creation epoch ms
+//   - updatedAtMs: int (optional, 0..9999999999999) - Client update epoch ms
+//   - notificationPrefs: map (optional) - Real-time notification preferences
+//       - enabled: bool (optional)
+//       - browserPushEnabled: bool (optional)
+//       - watchedCorridors: list (optional, max 30 items, string elements 1..16 chars)
+//       - hypeAlerts: bool (optional)
+//       - threadInteractions: bool (optional)
+//       - crewAndAdminUpdates: bool (optional)
 //
 // Collection: threads/{threadId}
 // Document ID: SocialThread.id (e.g. "thr-k1-dukuh-atas", "thr-user-...")
-// Fields (public commuter feed & 3D map pins; contains NO private PII):
+// Read: Public (explicitly requested for 3D map & feed; contains NO private PII)
+// Fields:
 //   - id: string (required, immutable, 1..100 chars, == threadId)
 //   - category: string (required, enum: 'incident' | 'critique' | 'suggestion' | 'appreciation')
 //   - corridorCode: string (required, 1..16 chars)
@@ -33,6 +53,8 @@ rules_version = '2';
 //   - content: string (required, 1..2000 chars)
 //   - authorName: string (required, 1..80 chars)
 //   - authorHandle: string (required, 1..40 chars)
+//   - authorUid: string (optional, 1..128 chars, == request.auth.uid on create, immutable if set)
+//   - authorPhotoURL: string (optional, 0..500 chars, valid http(s) URL if non-empty)
 //   - echoCount: int (required, 0..1000000)
 //   - upvotesCount: int (required, 0..1000000)
 //   - stillHappeningCount: int (required, 0..1000000)
@@ -51,17 +73,18 @@ rules_version = '2';
 //   - userVotedCleared: bool (optional)
 //   - isOfficialCrew: bool (optional)
 //   - crewRole: string (optional, enum: 'Pramudi' | 'Pramugara (PLB)')
-//   - archived: bool (optional)
-//   - resolvedByAdmin: bool (optional)
-//   - authorUid: string (optional, 1..128 chars, == request.auth.uid on create, immutable if set)
+//   - archived: bool (optional, admin-only modification)
+//   - resolvedByAdmin: bool (optional, admin-only modification)
 //   - createdAt: timestamp|int (optional, immutable if set)
 //   - updatedAt: timestamp|int (optional)
-//   - createdAtMs: int (optional, >= 0, immutable if set)
-//   - updatedAtMs: int (optional, >= 0)
+//   - createdAtMs: int (optional, 0..9999999999999, immutable if set)
+//   - updatedAtMs: int (optional, 0..9999999999999)
 //
 // Collection: crewBroadcasts/{busId}
 // Document ID: BusCrewBroadcast.busId (e.g. "bus-1-TJ-0412")
-// Fields (public live fleet operational status; contains NO private PII):
+// Read: Public (live fleet operational status on 3D map; contains NO private PII)
+// Write/Delete: Strictly crew or admin (`isCrewOrAdmin()`)
+// Fields:
 //   - busId: string (required, immutable, 1..64 chars, == busId)
 //   - busCode: string (required, 1..24 chars)
 //   - corridorCode: string (required, 1..16 chars)
@@ -72,11 +95,32 @@ rules_version = '2';
 //   - batteryPercent: int (optional, 0..100)
 //   - note: string (optional, 0..500 chars)
 //   - updatedClockWib: string (optional, 1..16 chars)
-//   - updatedAtMs: int (optional, >= 0)
+//   - updatedAtMs: int (optional, 0..9999999999999)
 //   - createdAt: timestamp|int (optional, immutable if set)
 //   - updatedAt: timestamp|int (optional)
-//   - uid: string (optional, == request.auth.uid)
+//   - uid: string (optional, 1..128 chars, == request.auth.uid on create, immutable if set)
 //   - updatedByUid: string (optional, == request.auth.uid)
+//
+// Collection: notifications/{notificationId}
+// Document ID: AppNotification.id (e.g. "notif-...", "notif-test-...")
+// Read: Authenticated target user (`targetUid == request.auth.uid`), corridor broadcast (`targetUid == 'ALL'`), or Admin
+// Create: Authenticated with `actorUid == request.auth.uid`; `crew_alert` requires Crew/Admin; `admin_followup` requires Admin
+// Update: Authenticated target/broadcast/Admin; ONLY `readBy` may change (non-admins may only append their own UID)
+// Delete: Strictly Admin (`isAdmin()`)
+// Fields:
+//   - id: string (required, immutable, 1..120 chars, == notificationId)
+//   - targetUid: string (required, immutable, 1..128 chars - Firebase UID or 'ALL')
+//   - type: string (required, immutable, enum: 'hype_incident' | 'thread_echo' | 'thread_reply' | 'admin_followup' | 'crew_alert' | 'incident_resolved')
+//   - corridorCode: string (required, immutable, 1..16 chars)
+//   - title: string (required, immutable, 1..160 chars)
+//   - body: string (required, immutable, 1..500 chars)
+//   - threadId: string (optional, immutable, 0..120 chars)
+//   - hubId: string (optional, immutable, 0..40 chars)
+//   - coordinate: list (optional, immutable, [lng, lat] numbers within [-180..180, -90..90])
+//   - actorName: string (optional, immutable, 0..80 chars)
+//   - actorUid: string (required, immutable, 1..128 chars, == request.auth.uid on create)
+//   - createdAtMs: int (required, immutable, 0..9999999999999)
+//   - readBy: list (required, max 500 items, string elements 1..128 chars)
 //
 // ===============================================================
 
@@ -93,6 +137,21 @@ service cloud.firestore {
 
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function userRole() {
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/profiles/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.get('role', null)
+        : null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && userRole() == 'admin';
+    }
+
+    function isCrewOrAdmin() {
+      return isAuthenticated() && (userRole() == 'crew' || userRole() == 'admin');
     }
 
     function uidUnchanged() {
@@ -112,6 +171,10 @@ service cloud.firestore {
          request.resource.data[field] == resource.data[field]);
     }
 
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
     function hasRequiredFields(data, fields) {
       return data.keys().hasAll(fields);
     }
@@ -128,6 +191,30 @@ service cloud.firestore {
       return !(field in data) ||
         data[field] == null ||
         isStringInRange(data[field], minLen, maxLen);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isOptionalEmail(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] == '' ||
+        (isStringInRange(data[field], 3, maxLen) && isValidEmail(data[field]));
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isOptionalUrl(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] == '' ||
+        (isStringInRange(data[field], 8, maxLen) && isValidUrl(data[field]));
     }
 
     function isIntInRange(val, minVal, maxVal) {
@@ -172,12 +259,53 @@ service cloud.firestore {
          data.coordinate[1] >= -90 && data.coordinate[1] <= 90);
     }
 
+    function isOptionalNotificationPrefs(data) {
+      return !('notificationPrefs' in data) ||
+        data.notificationPrefs == null ||
+        (data.notificationPrefs is map &&
+         hasOnlyAllowedFields(data.notificationPrefs, [
+           'enabled',
+           'browserPushEnabled',
+           'watchedCorridors',
+           'hypeAlerts',
+           'threadInteractions',
+           'crewAndAdminUpdates'
+         ]) &&
+         isOptionalBool(data.notificationPrefs, 'enabled') &&
+         isOptionalBool(data.notificationPrefs, 'browserPushEnabled') &&
+         isOptionalBool(data.notificationPrefs, 'hypeAlerts') &&
+         isOptionalBool(data.notificationPrefs, 'threadInteractions') &&
+         isOptionalBool(data.notificationPrefs, 'crewAndAdminUpdates') &&
+         (!('watchedCorridors' in data.notificationPrefs) ||
+          data.notificationPrefs.watchedCorridors == null ||
+          (data.notificationPrefs.watchedCorridors is list &&
+           data.notificationPrefs.watchedCorridors.size() <= 30 &&
+           (data.notificationPrefs.watchedCorridors.size() == 0 ||
+            (isStringInRange(data.notificationPrefs.watchedCorridors[0], 1, 16) &&
+             isStringInRange(
+               data.notificationPrefs.watchedCorridors[data.notificationPrefs.watchedCorridors.size() - 1],
+               1,
+               16
+             ))))));
+    }
+
+    function isValidNotificationReadByUpdate() {
+      return isAdmin() ||
+        (request.resource.data.readBy.size() <= resource.data.readBy.size() + 1 &&
+         resource.data.readBy.toSet().difference(request.resource.data.readBy.toSet()).size() == 0 &&
+         request.resource.data.readBy.toSet().difference(resource.data.readBy.toSet()).hasOnly([request.auth.uid]));
+    }
+
     // ===============================================================
     // Domain Validators (Applied on BOTH create and update)
     // ===============================================================
 
     function isValidProfile(data, uid) {
       return hasOnlyAllowedFields(data, [
+               'uid',
+               'email',
+               'photoURL',
+               'role',
                'name',
                'handle',
                'primaryCorridor',
@@ -185,20 +313,26 @@ service cloud.firestore {
                'verificationsCount',
                'roleTitle',
                'joinedLabel',
-               'uid',
                'ownedThreadIds',
                'customThreadIds',
                'createdAt',
                'updatedAt',
-               'updatedAtMs'
+               'createdAtMs',
+               'updatedAtMs',
+               'notificationPrefs'
              ]) &&
              hasRequiredFields(data, [
+               'role',
                'name',
                'handle',
                'primaryCorridor',
                'liveGpsSessions',
                'verificationsCount'
              ]) &&
+             (!('uid' in data) || data.uid == uid) &&
+             isOptionalEmail(data, 'email', 120) &&
+             isOptionalUrl(data, 'photoURL', 500) &&
+             data.role in ['user', 'crew', 'admin'] &&
              isStringInRange(data.name, 1, 80) &&
              isStringInRange(data.handle, 1, 40) &&
              isStringInRange(data.primaryCorridor, 1, 16) &&
@@ -206,12 +340,13 @@ service cloud.firestore {
              isIntInRange(data.verificationsCount, 0, 1000000) &&
              isOptionalString(data, 'roleTitle', 0, 120) &&
              isOptionalString(data, 'joinedLabel', 0, 60) &&
-             (!('uid' in data) || data.uid == uid) &&
              isOptionalStringList(data, 'ownedThreadIds', 200) &&
              isOptionalStringList(data, 'customThreadIds', 200) &&
              isOptionalTimestampOrEpoch(data, 'createdAt') &&
              isOptionalTimestampOrEpoch(data, 'updatedAt') &&
-             isOptionalIntInRange(data, 'updatedAtMs', 0, 9999999999999);
+             isOptionalIntInRange(data, 'createdAtMs', 0, 9999999999999) &&
+             isOptionalIntInRange(data, 'updatedAtMs', 0, 9999999999999) &&
+             isOptionalNotificationPrefs(data);
     }
 
     function isValidThread(data, threadId) {
@@ -225,6 +360,8 @@ service cloud.firestore {
                'coordinate',
                'authorName',
                'authorHandle',
+               'authorUid',
+               'authorPhotoURL',
                'title',
                'content',
                'minutesAgo',
@@ -243,7 +380,6 @@ service cloud.firestore {
                'crewRole',
                'archived',
                'resolvedByAdmin',
-               'authorUid',
                'createdAt',
                'updatedAt',
                'createdAtMs',
@@ -271,6 +407,8 @@ service cloud.firestore {
              isStringInRange(data.content, 1, 2000) &&
              isStringInRange(data.authorName, 1, 80) &&
              isStringInRange(data.authorHandle, 1, 40) &&
+             isOptionalString(data, 'authorUid', 1, 128) &&
+             isOptionalUrl(data, 'authorPhotoURL', 500) &&
              isIntInRange(data.echoCount, 0, 1000000) &&
              isIntInRange(data.upvotesCount, 0, 1000000) &&
              isIntInRange(data.stillHappeningCount, 0, 1000000) &&
@@ -304,7 +442,6 @@ service cloud.firestore {
               data.crewRole in ['Pramudi', 'Pramugara (PLB)']) &&
              isOptionalBool(data, 'archived') &&
              isOptionalBool(data, 'resolvedByAdmin') &&
-             isOptionalString(data, 'authorUid', 1, 128) &&
              isOptionalTimestampOrEpoch(data, 'createdAt') &&
              isOptionalTimestampOrEpoch(data, 'updatedAt') &&
              isOptionalIntInRange(data, 'createdAtMs', 0, 9999999999999) &&
@@ -351,56 +488,153 @@ service cloud.firestore {
              isOptionalIntInRange(data, 'updatedAtMs', 0, 9999999999999) &&
              isOptionalTimestampOrEpoch(data, 'createdAt') &&
              isOptionalTimestampOrEpoch(data, 'updatedAt') &&
-             (!('uid' in data) || data.uid == request.auth.uid) &&
+             isOptionalString(data, 'uid', 1, 128) &&
              (!('updatedByUid' in data) || data.updatedByUid == request.auth.uid);
+    }
+
+    function isValidNotification(data, notificationId) {
+      return hasOnlyAllowedFields(data, [
+               'id',
+               'targetUid',
+               'type',
+               'corridorCode',
+               'title',
+               'body',
+               'threadId',
+               'hubId',
+               'coordinate',
+               'actorName',
+               'actorUid',
+               'createdAtMs',
+               'readBy'
+             ]) &&
+             hasRequiredFields(data, [
+               'id',
+               'targetUid',
+               'type',
+               'corridorCode',
+               'title',
+               'body',
+               'actorUid',
+               'createdAtMs',
+               'readBy'
+             ]) &&
+             isStringInRange(data.id, 1, 120) &&
+             data.id == notificationId &&
+             isStringInRange(data.targetUid, 1, 128) &&
+             data.type in [
+               'hype_incident',
+               'thread_echo',
+               'thread_reply',
+               'admin_followup',
+               'crew_alert',
+               'incident_resolved'
+             ] &&
+             isStringInRange(data.corridorCode, 1, 16) &&
+             isStringInRange(data.title, 1, 160) &&
+             isStringInRange(data.body, 1, 500) &&
+             isOptionalString(data, 'threadId', 0, 120) &&
+             isOptionalString(data, 'hubId', 0, 40) &&
+             isOptionalCoordinate(data) &&
+             isOptionalString(data, 'actorName', 0, 80) &&
+             isStringInRange(data.actorUid, 1, 128) &&
+             isIntInRange(data.createdAtMs, 0, 9999999999999) &&
+             data.readBy is list &&
+             data.readBy.size() <= 500 &&
+             (data.readBy.size() == 0 ||
+              (isStringInRange(data.readBy[0], 1, 128) &&
+               isStringInRange(data.readBy[data.readBy.size() - 1], 1, 128)));
     }
 
     // ===============================================================
     // Collection Rules
     // ===============================================================
 
-    // 1. Commuter Profiles — strictly owner-only read/write, no delete
+    // 1. User Profiles — owner or admin read (protects email PII); validated writes; no delete
     match /profiles/{uid} {
-      allow read: if isOwner(uid);
+      allow read: if isOwner(uid) || isAdmin();
       allow create: if isOwner(uid) &&
                     uidUnchanged() &&
                     isValidProfile(request.resource.data, uid);
-      allow update: if isOwner(uid) &&
+      allow update: if (isOwner(uid) || isAdmin()) &&
                     uidNotModified() &&
                     fieldImmutableIfPresent('createdAt') &&
+                    fieldImmutableIfPresent('createdAtMs') &&
                     isValidProfile(request.resource.data, uid);
       allow delete: if false;
     }
 
-    // 2. Commuter Threads — public read for feed & 3D map pins; authenticated validated writes
+    // 2. Commuter Threads — public read for 3D map & feed; authenticated validated writes;
+    //    admin-only moderation fields (`archived`, `resolvedByAdmin`); author or admin delete
     match /threads/{threadId} {
       allow read: if true;
       allow create: if isAuthenticated() &&
                     (!('authorUid' in request.resource.data) ||
                      request.resource.data.authorUid == request.auth.uid) &&
+                    (!('archived' in request.resource.data) ||
+                     request.resource.data.archived == null ||
+                     request.resource.data.archived == false ||
+                     isAdmin()) &&
+                    (!('resolvedByAdmin' in request.resource.data) ||
+                     request.resource.data.resolvedByAdmin == null ||
+                     request.resource.data.resolvedByAdmin == false ||
+                     isAdmin()) &&
                     isValidThread(request.resource.data, threadId);
       allow update: if isAuthenticated() &&
                     request.resource.data.id == resource.data.id &&
                     fieldImmutableIfPresent('authorUid') &&
                     fieldImmutableIfPresent('createdAt') &&
                     fieldImmutableIfPresent('createdAtMs') &&
+                    (areImmutableFieldsUnchanged(['archived', 'resolvedByAdmin']) || isAdmin()) &&
                     isValidThread(request.resource.data, threadId);
-      allow delete: if isAuthenticated();
+      allow delete: if (isAuthenticated() &&
+                        'authorUid' in resource.data &&
+                        resource.data.authorUid == request.auth.uid) ||
+                       isAdmin();
     }
 
-    // 3. Crew Operational Broadcasts — public read for 3D map bus badges; authenticated validated writes
+    // 3. Crew Operational Broadcasts — public read for 3D map bus badges;
+    //    strictly crew or admin writes/deletes
     match /crewBroadcasts/{busId} {
       allow read: if true;
-      allow create: if isAuthenticated() &&
+      allow create: if isCrewOrAdmin() &&
+                    uidUnchanged() &&
                     isValidCrewBroadcast(request.resource.data, busId);
-      allow update: if isAuthenticated() &&
+      allow update: if isCrewOrAdmin() &&
                     request.resource.data.busId == resource.data.busId &&
+                    fieldImmutableIfPresent('uid') &&
                     fieldImmutableIfPresent('createdAt') &&
                     isValidCrewBroadcast(request.resource.data, busId);
-      allow delete: if isAuthenticated();
+      allow delete: if isCrewOrAdmin();
     }
 
-    // 4. Default Catch-All — deny all other paths
+    // 4. Real-Time Notifications — authenticated target/broadcast/admin read;
+    //    role-gated create for crew_alert & admin_followup;
+    //    readBy-only update (non-admins may only append their own UID); admin-only delete
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated() &&
+                  (resource.data.targetUid == 'ALL' ||
+                   resource.data.targetUid == request.auth.uid ||
+                   isAdmin());
+      allow create: if isAuthenticated() &&
+                    isValidNotification(request.resource.data, notificationId) &&
+                    request.resource.data.actorUid == request.auth.uid &&
+                    (request.resource.data.readBy.size() == 0 ||
+                     (request.resource.data.readBy.size() == 1 &&
+                      request.resource.data.readBy[0] == request.auth.uid)) &&
+                    (request.resource.data.type != 'crew_alert' || isCrewOrAdmin()) &&
+                    (request.resource.data.type != 'admin_followup' || isAdmin());
+      allow update: if isAuthenticated() &&
+                    (resource.data.targetUid == 'ALL' ||
+                     resource.data.targetUid == request.auth.uid ||
+                     isAdmin()) &&
+                    isValidNotification(request.resource.data, notificationId) &&
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']) &&
+                    isValidNotificationReadByUpdate();
+      allow delete: if isAdmin();
+    }
+
+    // 5. Default Catch-All — deny all other paths
     match /{document=**} {
       allow read, write: if false;
     }

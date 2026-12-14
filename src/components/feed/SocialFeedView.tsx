@@ -17,7 +17,7 @@ import { ThreadCard } from "@/components/feed/ThreadCard";
 
 const CATEGORY_FILTERS: Array<{ id: "all" | ThreadCategory; label: string }> = [
   { id: "all", label: "Semua" },
-  { id: "incident", label: "Kendala & Insiden" },
+  { id: "incident", label: "Kendala" },
   { id: "critique", label: "Kritik" },
   { id: "suggestion", label: "Saran" },
   { id: "appreciation", label: "Kesan" },
@@ -36,7 +36,11 @@ interface SocialFeedViewProps {
   onVoteCleared: (threadId: string) => void;
   onAddComment: (threadId: string, content: string) => void;
   onViewOnMap: (coord: LngLat, corridorCode: string) => void;
-  onOpenDetour: (corridorCode: string, hubId?: HubId) => void;
+  onOpenDetour: (
+    corridorCode: string,
+    hubId?: HubId,
+    coordinate?: LngLat
+  ) => void;
 }
 
 export function SocialFeedView({
@@ -96,7 +100,17 @@ export function SocialFeedView({
 
   return (
     <div className="space-y-3 pb-6">
-      {/* Compact Inline Composer */}
+      <div className="flex items-center justify-between px-0.5">
+        <div>
+          <h2 className="text-sm font-extrabold text-[#0E3C8C]">
+            Sahabat Tije · Kabar Lapangan
+          </h2>
+          <p className="text-[11px] text-slate-500">
+            Laporan real-time penumpang &amp; info resmi armada TransJakarta
+          </p>
+        </div>
+      </div>
+
       <InlineComposer
         corridors={corridors}
         onSubmitDraft={onSubmitDraft}
@@ -105,14 +119,14 @@ export function SocialFeedView({
 
       {/* Sort Toggle & Active / Archive Switch */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="inline-flex rounded-full bg-zinc-200/80 p-0.5">
+        <div className="inline-flex rounded-full bg-[#EEF4FF] p-0.5 border border-[#0E3C8C]/15">
           <button
             type="button"
             onClick={() => setSortMode("hype")}
             className={`px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1 transition ${
               sortMode === "hype"
-                ? "bg-zinc-950 text-white shadow-xs"
-                : "text-zinc-700 hover:text-zinc-950"
+                ? "bg-[#0E3C8C] text-white shadow-xs"
+                : "text-[#0E3C8C] hover:bg-white/60"
             }`}
           >
             <Flame className="w-3 h-3" />
@@ -123,8 +137,8 @@ export function SocialFeedView({
             onClick={() => setSortMode("latest")}
             className={`px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1 transition ${
               sortMode === "latest"
-                ? "bg-zinc-950 text-white shadow-xs"
-                : "text-zinc-700 hover:text-zinc-950"
+                ? "bg-[#0E3C8C] text-white shadow-xs"
+                : "text-[#0E3C8C] hover:bg-white/60"
             }`}
           >
             <Clock className="w-3 h-3" />
@@ -137,10 +151,10 @@ export function SocialFeedView({
           onClick={() =>
             setFeedScope((s) => (s === "active" ? "archive" : "active"))
           }
-          className={`px-2.5 py-1 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 border transition ${
+          className={`px-2.5 py-1 rounded-full text-[11px] font-bold inline-flex items-center gap-1 border transition ${
             feedScope === "archive"
-              ? "bg-zinc-950 text-white border-zinc-950"
-              : "bg-white/90 text-zinc-700 border-zinc-200 hover:bg-white"
+              ? "bg-[#F58220] text-white border-[#F58220]"
+              : "bg-white text-slate-600 border-slate-200 hover:border-[#0E3C8C]/40"
           }`}
         >
           <Archive className="w-3 h-3" />
@@ -161,10 +175,10 @@ export function SocialFeedView({
               key={f.id}
               type="button"
               onClick={() => setCategoryFilter(f.id)}
-              className={`shrink-0 px-3 py-1 rounded-full text-[11px] font-semibold transition ${
+              className={`shrink-0 px-3 py-1 rounded-full text-[11px] font-bold transition ${
                 active
-                  ? "bg-zinc-950 text-white"
-                  : "bg-white/85 text-zinc-700 border border-zinc-200 hover:bg-white"
+                  ? "bg-[#0E3C8C] text-white"
+                  : "bg-white text-slate-600 border border-slate-200 hover:border-[#0E3C8C]/40"
               }`}
             >
               {f.label}
@@ -176,11 +190,11 @@ export function SocialFeedView({
       {/* Thread List */}
       <div className="space-y-2.5">
         {visibleThreads.length === 0 ? (
-          <div className="rounded-2xl bg-white/85 border border-zinc-200 p-6 text-center">
-            <p className="text-xs font-semibold text-zinc-900">
+          <div className="rounded-2xl bg-white border border-slate-200 p-6 text-center">
+            <p className="text-xs font-bold text-slate-900">
               Belum ada kabar lapangan yang cocok
             </p>
-            <p className="text-[11px] text-zinc-500 mt-1">
+            <p className="text-[11px] text-slate-500 mt-1">
               Ubah filter kategori atau tulis laporan baru di atas.
             </p>
           </div>

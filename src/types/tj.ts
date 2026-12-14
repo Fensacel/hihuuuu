@@ -12,6 +12,7 @@ export type CorridorStatus = "smooth" | "crowded" | "disrupted";
 export type DirectionType = "outbound" | "inbound";
 
 export type HubId =
+  | "HUB_RAGUNAN"
   | "HUB_BLOK_M"
   | "HUB_CSW"
   | "HUB_SEMANGGI"
@@ -162,6 +163,8 @@ export interface ThreadComment {
   id: string;
   authorName: string;
   authorHandle: string;
+  authorUid?: string;
+  authorPhotoURL?: string;
   isModerator?: boolean;
   content: string;
   minutesAgo: number;
@@ -179,6 +182,8 @@ export interface SocialThread {
   coordinate?: LngLat;
   authorName: string;
   authorHandle: string;
+  authorUid?: string;
+  authorPhotoURL?: string;
   title: string;
   content: string;
   minutesAgo: number;
@@ -199,9 +204,23 @@ export interface SocialThread {
   resolvedByAdmin?: boolean;
 }
 
+export interface TransitStopOption {
+  id: string;
+  name: string;
+  coordinate: LngLat;
+  corridors: string[];
+  serviceTypes: ServiceType[];
+  isBrt: boolean;
+  isPopularHub: boolean;
+  hubId?: HubId;
+}
+
 export interface TransitTransferPoint {
-  hubId: HubId;
+  stopId: string;
+  hubId?: HubId;
   stopName: string;
+  toStopName?: string;
+  walkMeters?: number;
   coordinate: LngLat;
   fromCorridor: string;
   toCorridor: string;
@@ -210,13 +229,16 @@ export interface TransitTransferPoint {
 export interface TransitLeg {
   corridorCode: string;
   corridorName: string;
+  directionHeadsign: string;
+  serviceType: ServiceType;
   color: string;
   textColor: string;
   fromStopName: string;
   toStopName: string;
-  fromHubId?: HubId;
-  toHubId?: HubId;
+  fromHubId?: string;
+  toHubId?: string;
   stopCount: number;
+  stopNames: string[];
   durationMinutes: number;
   distanceKm: number;
   coordinates: LngLat[];
@@ -225,8 +247,8 @@ export interface TransitLeg {
 
 export interface TransitItinerary {
   id: string;
-  originHubId: HubId;
-  destinationHubId: HubId;
+  originHubId: string;
+  destinationHubId: string;
   originName: string;
   destinationName: string;
   legs: TransitLeg[];
@@ -254,7 +276,46 @@ export interface NewThreadDraft {
   content: string;
 }
 
+export type UserRole = "user" | "crew" | "admin";
+
+export type NotificationType =
+  | "hype_incident"
+  | "thread_echo"
+  | "thread_reply"
+  | "admin_followup"
+  | "crew_alert"
+  | "incident_resolved";
+
+export interface NotificationPreferences {
+  enabled: boolean;
+  browserPushEnabled: boolean;
+  watchedCorridors: string[];
+  hypeAlerts: boolean;
+  threadInteractions: boolean;
+  crewAndAdminUpdates: boolean;
+}
+
+export interface AppNotification {
+  id: string;
+  targetUid: string; // specific user UID or "ALL" for corridor broadcast
+  type: NotificationType;
+  corridorCode: string;
+  title: string;
+  body: string;
+  threadId?: string;
+  hubId?: HubId;
+  coordinate?: LngLat;
+  actorName?: string;
+  actorUid: string;
+  createdAtMs: number;
+  readBy: string[];
+}
+
 export interface UserProfile {
+  uid?: string;
+  email?: string;
+  photoURL?: string;
+  role: UserRole;
   name: string;
   handle: string;
   roleTitle: string;
@@ -262,4 +323,5 @@ export interface UserProfile {
   joinedLabel: string;
   liveGpsSessions: number;
   verificationsCount: number;
+  notificationPrefs?: NotificationPreferences;
 }

@@ -136,14 +136,14 @@ function createIncidentMarkerElement(thread: SocialThread): HTMLButtonElement {
   const el = document.createElement("button");
   el.type = "button";
   el.className =
-    "group relative flex items-center gap-1.5 px-2 py-1 rounded-full bg-zinc-950/95 text-white border border-white/25 shadow-[0_6px_20px_rgba(0,0,0,0.35)] cursor-pointer select-none hover:scale-105 transition";
+    "group relative flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0E3C8C] text-white border border-white/60 shadow-[0_6px_20px_rgba(14,60,140,0.35)] cursor-pointer select-none hover:scale-105 transition";
   el.style.zIndex = "30";
 
   const label = `K${thread.corridorCode} · ${(thread.stopName ?? "Kendala").toUpperCase()}`;
   el.innerHTML = `
     <span class="relative flex h-2.5 w-2.5 shrink-0">
-      <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75"></span>
-      <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-white"></span>
+      <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#F58220] opacity-90"></span>
+      <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#F58220]"></span>
     </span>
     <span class="font-mono text-[9px] font-bold tracking-tight whitespace-nowrap">${label}</span>
   `;
@@ -154,13 +154,14 @@ function createTransitEndpointElement(
   badgeText: string,
   subtitle: string
 ): HTMLDivElement {
+  const badgeBg = badgeText === "A" ? "bg-[#F58220]" : "bg-[#1BAC47]";
   const el = document.createElement("div");
   el.className =
-    "flex items-center gap-1.5 px-2 py-1 rounded-full bg-white/95 text-zinc-950 border-2 border-zinc-950 shadow-[0_6px_18px_rgba(0,0,0,0.22)] select-none";
+    "flex items-center gap-1.5 px-2 py-1 rounded-full bg-white text-slate-900 border-2 border-[#0E3C8C] shadow-[0_6px_18px_rgba(14,60,140,0.22)] select-none";
   el.style.zIndex = "30";
   el.innerHTML = `
-    <span class="w-4 h-4 rounded-full bg-zinc-950 text-white font-mono text-[10px] font-bold flex items-center justify-center">${badgeText}</span>
-    <span class="text-[10px] font-semibold tracking-tight whitespace-nowrap">${subtitle}</span>
+    <span class="w-4 h-4 rounded-full ${badgeBg} text-white font-mono text-[10px] font-bold flex items-center justify-center">${badgeText}</span>
+    <span class="text-[10px] font-bold tracking-tight whitespace-nowrap">${subtitle}</span>
   `;
   return el;
 }
@@ -168,10 +169,10 @@ function createTransitEndpointElement(
 function createTransferMarkerElement(stopName: string): HTMLDivElement {
   const el = document.createElement("div");
   el.className =
-    "flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-zinc-950 text-white border border-white/80 shadow-[0_8px_22px_rgba(0,0,0,0.32)] select-none";
+    "flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0E3C8C] text-white border-2 border-white shadow-[0_8px_22px_rgba(14,60,140,0.35)] select-none";
   el.style.zIndex = "30";
   el.innerHTML = `
-    <span class="w-3.5 h-3.5 rounded-full border-2 border-white bg-zinc-950 flex items-center justify-center shrink-0">
+    <span class="w-3.5 h-3.5 rounded-full border-2 border-white bg-[#F58220] flex items-center justify-center shrink-0">
       <span class="w-1.5 h-1.5 rounded-full bg-white"></span>
     </span>
     <span class="font-mono text-[9px] font-bold tracking-tight whitespace-nowrap">TRANSIT · ${stopName.toUpperCase()}</span>

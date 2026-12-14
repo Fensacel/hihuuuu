@@ -1,15 +1,16 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Bus,
   ChevronLeft,
   Clock,
   GitBranch,
   Radio,
 } from "lucide-react";
-import type { HubId, SocialThread, TjCorridor } from "@/types/tj";
+import type { HubId, LngLat, SocialThread, TjCorridor } from "@/types/tj";
 import { FLEET_CODES_BY_CORRIDOR } from "@/data/mockTjData";
 import { computeCorridorEffectiveStatus } from "@/lib/hypeEngine";
 
@@ -18,10 +19,19 @@ interface CorridorDetailViewProps {
   threads: SocialThread[];
   onBack: () => void;
   onSelectBusById: (busId: string) => void;
-  onOpenDetourForCorridor: (corridorCode: string, hubId?: HubId) => void;
+  onOpenDetourForCorridor: (
+    corridorCode: string,
+    hubId?: HubId,
+    coordinate?: LngLat
+  ) => void;
   onSwitchCorridor: (code: string) => void;
 }
 
+/**
+ * Modeled directly after the official TIJE route detail screen:
+ * Solid TIJE Deep Blue (#0E3C8C) top banner with corridor pill, route name,
+ * and direction flip button, followed by the colored vertical stop timeline.
+ */
 export function CorridorDetailView({
   corridor,
   threads,
@@ -30,6 +40,8 @@ export function CorridorDetailView({
   onOpenDetourForCorridor,
   onSwitchCorridor,
 }: CorridorDetailViewProps) {
+  const [reversed, setReversed] = useState(false);
+
   const effectiveStatus = computeCorridorEffectiveStatus(corridor, threads);
   const activeIncidents = threads.filter(
     (t) =>
@@ -44,78 +56,98 @@ export function CorridorDetailView({
       return `TJ-${clean}${String(i + 1).padStart(2, "0")}`;
     });
 
+  const displayStops = reversed ? [...corridor.stops].reverse() : corridor.stops;
+
   return (
-    <div className="space-y-4 pb-6">
-      {/* Header */}
-      <div className="flex items-start gap-2.5">
-        <button
-          type="button"
-          onClick={onBack}
-          aria-label="Kembali ke daftar koridor"
-          className="mt-0.5 h-8 w-8 rounded-xl bg-white border border-zinc-200 flex items-center justify-center text-zinc-900 hover:bg-zinc-100 active:scale-95 transition shrink-0"
-        >
-          <ChevronLeft className="w-4 h-4" />
-        </button>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span
-              className="font-mono text-xs font-bold px-2 py-0.5 rounded-lg border border-black/10"
-              style={{
-                backgroundColor: corridor.color,
-                color: corridor.textColor,
-              }}
+    <div className="space-y-3.5 pb-6">
+      {/* Official TIJE Deep Blue Route Banner */}
+      <div className="rounded-2xl bg-[#0E3C8C] text-white p-3.5 shadow-md space-y-2.5">
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Kembali ke daftar koridor"
+              className="mt-0.5 h-8 w-8 rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center text-white active:scale-95 transition shrink-0"
             >
-              Koridor {corridor.code}
-            </span>
-            <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-zinc-200/80 text-zinc-800">
-              {corridor.serviceType}
-            </span>
-          </div>
-          <h2 className="text-base font-bold text-zinc-950 tracking-tight mt-1">
-            {corridor.name}
-          </h2>
-          <p className="text-xs text-zinc-500">via {corridor.via}</p>
-        </div>
-      </div>
+              <ChevronLeft className="w-4 h-4" />
+            </button>
 
-      {/* Metrics Strip */}
-      <div className="grid grid-cols-3 gap-2">
-        <div className="rounded-xl bg-white/90 border border-zinc-200 p-2.5">
-          <div className="text-[10px] text-zinc-500 font-medium">Headway</div>
-          <div className="font-mono text-sm font-bold text-zinc-950 mt-0.5 flex items-center gap-1">
-            <Clock className="w-3.5 h-3.5 text-zinc-500" />
-            {corridor.headwayMinutes} mnt
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span
+                  className="font-mono text-xs font-extrabold px-2.5 py-0.5 rounded-full border border-white/25"
+                  style={{
+                    backgroundColor: corridor.color,
+                    color: corridor.textColor,
+                  }}
+                >
+                  {corridor.code}
+                </span>
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white/15 text-blue-100">
+                  {corridor.serviceType}
+                </span>
+              </div>
+              <h2 className="text-sm font-extrabold text-white tracking-tight mt-1.5 leading-snug">
+                {reversed
+                  ? `${corridor.destination} – ${corridor.origin}`
+                  : corridor.name}
+              </h2>
+              <p className="text-[11px] text-blue-200 mt-0.5">
+                via {corridor.via}
+              </p>
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setReversed((v) => !v)}
+            title="Balik arah rute"
+            aria-label="Balik arah rute"
+            className="h-8 w-8 rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center text-white shrink-0 transition"
+          >
+            <ArrowLeftRight className="w-4 h-4" />
+          </button>
         </div>
-        <div className="rounded-xl bg-white/90 border border-zinc-200 p-2.5">
-          <div className="text-[10px] text-zinc-500 font-medium">Operasional</div>
-          <div className="font-mono text-xs font-bold text-zinc-950 mt-1 truncate">
-            {corridor.operatingHours.split(" ")[0]}–22:00
+
+        {/* Compact Metrics Row */}
+        <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/15 text-[11px]">
+          <div>
+            <div className="text-blue-200 text-[10px]">Headway</div>
+            <div className="font-mono font-bold flex items-center gap-1 mt-0.5">
+              <Clock className="w-3 h-3" />
+              {corridor.headwayMinutes} mnt
+            </div>
           </div>
-        </div>
-        <div className="rounded-xl bg-white/90 border border-zinc-200 p-2.5">
-          <div className="text-[10px] text-zinc-500 font-medium">Status</div>
-          <div className="text-xs font-bold text-zinc-950 mt-1">
-            {effectiveStatus === "disrupted"
-              ? "Ada Kendala"
-              : effectiveStatus === "crowded"
-                ? "Padat"
-                : "Lancar"}
+          <div>
+            <div className="text-blue-200 text-[10px]">Operasional</div>
+            <div className="font-mono font-bold mt-0.5 truncate">
+              {corridor.operatingHours.split(" ")[0]}–22:00
+            </div>
+          </div>
+          <div>
+            <div className="text-blue-200 text-[10px]">Kondisi</div>
+            <div className="font-bold mt-0.5">
+              {effectiveStatus === "disrupted"
+                ? "Ada Kendala"
+                : effectiveStatus === "crowded"
+                  ? "Padat"
+                  : "Lancar"}
+            </div>
           </div>
         </div>
       </div>
 
       {/* Incident Detour Callout */}
       {activeIncidents.length > 0 && (
-        <div className="glass-obsidian rounded-2xl p-3.5 space-y-2.5">
+        <div className="rounded-2xl bg-[#FFF3E8] border border-[#F58220]/40 p-3.5 space-y-2.5">
           <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-white shrink-0 mt-0.5" />
+            <AlertTriangle className="w-4 h-4 text-[#F58220] shrink-0 mt-0.5" />
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold text-white">
+              <div className="text-xs font-extrabold text-slate-900">
                 {activeIncidents[0].title}
               </div>
-              <p className="text-[11px] text-zinc-300 mt-0.5 line-clamp-2">
+              <p className="text-[11px] text-slate-600 mt-0.5 line-clamp-2">
                 {activeIncidents[0].content}
               </p>
             </div>
@@ -123,25 +155,29 @@ export function CorridorDetailView({
           <button
             type="button"
             onClick={() =>
-              onOpenDetourForCorridor(corridor.code, activeIncidents[0].hubId)
+              onOpenDetourForCorridor(
+                corridor.code,
+                activeIncidents[0].hubId,
+                activeIncidents[0].coordinate
+              )
             }
-            className="w-full py-2 px-3 rounded-xl bg-white text-zinc-950 text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-zinc-200 active:scale-[0.99] transition"
+            className="w-full py-2 px-3 rounded-xl bg-[#F58220] hover:bg-[#E07112] text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.99] transition shadow-xs"
           >
             <GitBranch className="w-3.5 h-3.5" />
-            Cari Rute Memutar / Transit
+            TJari Rute Memutar / Transit
           </button>
         </div>
       )}
 
-      {/* Active Fleet Quick-Pick Strip (Syncs with 3D Map) */}
-      <div className="rounded-2xl bg-white/90 border border-zinc-200 p-3 space-y-2">
+      {/* Active Fleet Quick-Pick Strip */}
+      <div className="rounded-2xl bg-white border border-slate-200 p-3 space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-bold text-zinc-900 flex items-center gap-1.5">
-            <Radio className="w-3.5 h-3.5" />
-            Armada Aktif di Peta 3D ({fleetCodes.length})
+          <span className="text-xs font-extrabold text-[#0E3C8C] flex items-center gap-1.5">
+            <Radio className="w-3.5 h-3.5 text-[#F58220]" />
+            Armada Live di Peta ({fleetCodes.length})
           </span>
-          <span className="text-[10px] text-zinc-500">
-            Ketuk armada untuk Live Telemetry
+          <span className="text-[10px] text-slate-400">
+            Ketuk bus untuk lacak
           </span>
         </div>
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
@@ -150,7 +186,7 @@ export function CorridorDetailView({
               key={busCode}
               type="button"
               onClick={() => onSelectBusById(`bus-${corridor.code}-${busCode}`)}
-              className="shrink-0 px-2.5 py-1.5 rounded-xl bg-zinc-100 hover:bg-zinc-950 hover:text-white text-zinc-900 border border-zinc-200 font-mono text-[11px] font-semibold flex items-center gap-1.5 transition"
+              className="shrink-0 px-2.5 py-1.5 rounded-xl bg-[#EEF4FF] hover:bg-[#0E3C8C] hover:text-white text-[#0E3C8C] border border-[#0E3C8C]/20 font-mono text-[11px] font-bold flex items-center gap-1.5 transition"
             >
               <Bus className="w-3 h-3" />
               {busCode}
@@ -159,15 +195,18 @@ export function CorridorDetailView({
         </div>
       </div>
 
-      {/* Vertical Stop Sequence with Connected TJ Corridors */}
-      <div className="rounded-2xl bg-white/90 border border-zinc-200 p-3.5">
-        <h3 className="text-xs font-bold text-zinc-900 mb-3">
-          Urutan Halte &amp; Simpul Integrasi BRT
+      {/* Colored Vertical Stop Sequence (TIJE Style) */}
+      <div className="rounded-2xl bg-white border border-slate-200 p-4">
+        <h3 className="text-xs font-extrabold text-[#0E3C8C] mb-3">
+          Daftar Halte ({displayStops.length})
         </h3>
-        <div className="relative pl-5 space-y-3">
-          <div className="absolute left-[7px] top-2 bottom-2 w-0.5 bg-zinc-300" />
-          {corridor.stops.map((stop, idx) => {
-            const isTerminal = idx === 0 || idx === corridor.stops.length - 1;
+        <div className="relative pl-6 space-y-3.5">
+          <div
+            className="absolute left-[7px] top-2 bottom-2 w-1 rounded-full"
+            style={{ backgroundColor: corridor.color }}
+          />
+          {displayStops.map((stop, idx) => {
+            const isTerminal = idx === 0 || idx === displayStops.length - 1;
             const hasIncident = activeIncidents.some(
               (inc) => inc.hubId && inc.hubId === stop.hubId
             );
@@ -176,38 +215,51 @@ export function CorridorDetailView({
             );
 
             return (
-              <div key={stop.id} className="relative flex items-start justify-between gap-2">
+              <div
+                key={stop.id}
+                className="relative flex items-start justify-between gap-2"
+              >
                 <span
-                  className={`absolute -left-[18px] top-1 rounded-full border-2 ${
-                    hasIncident
-                      ? "w-3 h-3 bg-zinc-950 border-zinc-950 ring-2 ring-zinc-400"
-                      : isTerminal
-                        ? "w-3 h-3 bg-zinc-950 border-zinc-950"
-                        : "w-2.5 h-2.5 bg-white border-zinc-900"
-                  }`}
+                  className="absolute -left-[22px] top-0.5 rounded-full border-2 bg-white"
+                  style={{
+                    width: isTerminal || hasIncident ? "14px" : "11px",
+                    height: isTerminal || hasIncident ? "14px" : "11px",
+                    borderColor: hasIncident ? "#F58220" : corridor.color,
+                    backgroundColor: isTerminal
+                      ? corridor.color
+                      : hasIncident
+                        ? "#F58220"
+                        : "#FFFFFF",
+                  }}
                 />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-xs font-semibold text-zinc-950">
+                    <span
+                      className={`text-xs ${
+                        isTerminal
+                          ? "font-extrabold text-[#0E3C8C]"
+                          : "font-semibold text-slate-800"
+                      }`}
+                    >
                       {stop.name}
                     </span>
                     {hasIncident && (
-                      <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded bg-zinc-950 text-white">
+                      <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#F58220] text-white">
                         KENDALA
                       </span>
                     )}
                   </div>
                   {otherCorridors.length > 0 && (
                     <div className="flex items-center gap-1 flex-wrap mt-1">
-                      <span className="text-[10px] text-zinc-500">
-                        Transit TJ:
+                      <span className="text-[10px] text-slate-400">
+                        Transit:
                       </span>
                       {otherCorridors.map((code) => (
                         <button
                           key={code}
                           type="button"
                           onClick={() => onSwitchCorridor(code)}
-                          className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-zinc-100 hover:bg-zinc-950 hover:text-white text-zinc-800 border border-zinc-300 transition"
+                          className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#EEF4FF] hover:bg-[#0E3C8C] hover:text-white text-[#0E3C8C] border border-[#0E3C8C]/20 transition"
                         >
                           {code}
                         </button>
@@ -215,7 +267,7 @@ export function CorridorDetailView({
                     </div>
                   )}
                 </div>
-                <span className="font-mono text-[10px] text-zinc-400 shrink-0">
+                <span className="font-mono text-[10px] text-slate-400 shrink-0">
                   #{idx + 1}
                 </span>
               </div>

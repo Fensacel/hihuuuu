@@ -7,6 +7,13 @@ import type {
 } from "@/types/tj";
 
 export const TJ_HUBS: Record<HubId, TjHubInfo> = {
+  HUB_RAGUNAN: {
+    id: "HUB_RAGUNAN",
+    name: "Ragunan",
+    shortName: "Ragunan",
+    coordinate: [106.819, -6.306],
+    corridors: ["6", "6A", "6B", "6V"],
+  },
   HUB_BLOK_M: {
     id: "HUB_BLOK_M",
     name: "Blok M",
@@ -308,6 +315,7 @@ export const TJ_CORRIDORS: TjCorridor[] = [
       {
         id: "k6a-ragunan",
         name: "Ragunan",
+        hubId: "HUB_RAGUNAN",
         coordinate: [106.8190, -6.3060],
         connectedCorridors: ["6A", "6B"],
         isBrtIntegrated: true,
@@ -372,6 +380,7 @@ export const TJ_CORRIDORS: TjCorridor[] = [
       {
         id: "k6b-ragunan",
         name: "Ragunan",
+        hubId: "HUB_RAGUNAN",
         coordinate: [106.8190, -6.3060],
         connectedCorridors: ["6A", "6B"],
         isBrtIntegrated: true,

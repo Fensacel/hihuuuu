@@ -7,11 +7,19 @@
 
 @layer utilities {
   .glass-surface {
-    @apply bg-white/85 backdrop-blur-2xl border border-white/95 shadow-[0_8px_32px_rgba(0,0,0,0.06),inset_0_1px_1px_rgba(255,255,255,1)];
+    @apply bg-white/95 backdrop-blur-xl border border-slate-200/90 shadow-[0_8px_28px_rgba(14,60,140,0.09)];
   }
 
   .glass-obsidian {
-    @apply bg-zinc-950/92 text-white backdrop-blur-2xl border border-white/15 shadow-[0_12px_32px_rgba(0,0,0,0.22)];
+    @apply bg-[#0E3C8C] text-white border border-white/15 shadow-[0_12px_32px_rgba(14,60,140,0.28)];
+  }
+
+  .tije-header {
+    @apply bg-[#0E3C8C] text-white shadow-[0_6px_24px_rgba(14,60,140,0.22)];
+  }
+
+  .tije-card {
+    @apply bg-white border border-slate-200/90 shadow-[0_2px_12px_rgba(15,23,42,0.05)];
   }
 
   .no-scrollbar::-webkit-scrollbar {
@@ -35,13 +43,13 @@ body {
 
 .maplibregl-ctrl-attrib {
   font-size: 9px !important;
-  background: rgba(255, 255, 255, 0.72) !important;
-  color: #52525b !important;
+  background: rgba(255, 255, 255, 0.85) !important;
+  color: #475569 !important;
   backdrop-filter: blur(8px);
 }
 
 .maplibregl-ctrl-attrib a {
-  color: #27272a !important;
+  color: #0e3c8c !important;
 }
 
 .maplibregl-canvas {

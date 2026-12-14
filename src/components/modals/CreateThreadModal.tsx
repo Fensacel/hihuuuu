@@ -74,7 +74,6 @@ export function CreateThreadModal({
     setContent("");
   }, [open, initialCategory, initialCorridorCode, initialBusCode]);
 
-  // Keep stop selection valid & scoped to the currently chosen corridor
   useEffect(() => {
     if (!open) return;
     if (corridorStops.length === 0) {
@@ -87,7 +86,6 @@ export function CreateThreadModal({
     }
   }, [open, corridorStops, selectedStopId]);
 
-  // Keep busCode selection valid & scoped to the currently chosen corridor
   useEffect(() => {
     if (!open) return;
     if (busCode && !fleetCodes.includes(busCode)) {
@@ -133,36 +131,37 @@ export function CreateThreadModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-zinc-950/50 backdrop-blur-sm p-3"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#0E3C8C]/40 backdrop-blur-sm p-3"
       role="dialog"
       aria-modal="true"
       aria-label="Buat Kabar Lapangan TransJakarta"
       onClick={onClose}
     >
       <div
-        className="glass-surface w-full max-w-md rounded-3xl p-4 sm:p-5 space-y-4"
+        className="w-full max-w-md rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between">
+        {/* TIJE Blue Modal Header */}
+        <div className="bg-[#0E3C8C] text-white px-5 py-4 flex items-center justify-between">
           <div>
-            <h2 className="text-base font-bold text-zinc-950 tracking-tight">
-              Tulis Kabar Lapangan TJ
+            <h2 className="text-base font-extrabold tracking-tight">
+              Tulis Kabar Sahabat Tije
             </h2>
-            <p className="text-[11px] text-zinc-500">
-              100% Ekosistem TransJakarta · Tersinkron ke Peta 3D &amp; Router
+            <p className="text-[11px] text-blue-200">
+              Tersinkron real-time ke Peta 3D &amp; TJari Rute
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Tutup modal"
-            className="h-8 w-8 rounded-xl bg-zinc-100 hover:bg-zinc-200 flex items-center justify-center text-zinc-800"
+            className="h-8 w-8 rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center text-white"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-3">
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5">
           {/* Category Pills */}
           <div className="flex items-center gap-1.5 flex-wrap">
             {CATEGORIES.map((c) => (
@@ -170,10 +169,10 @@ export function CreateThreadModal({
                 key={c.id}
                 type="button"
                 onClick={() => setCategory(c.id)}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold transition ${
+                className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
                   category === c.id
-                    ? "bg-zinc-950 text-white"
-                    : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200"
+                    ? "bg-[#0E3C8C] text-white"
+                    : "bg-[#F3F6FB] text-slate-600 hover:bg-slate-200"
                 }`}
               >
                 {c.label}
@@ -182,16 +181,16 @@ export function CreateThreadModal({
           </div>
 
           {/* Corridor & Route-Scoped Stop */}
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
                 Koridor TJ
               </label>
               <select
                 aria-label="Koridor TJ"
                 value={corridorCode}
                 onChange={(e) => setCorridorCode(e.target.value)}
-                className="w-full rounded-xl bg-white border border-zinc-300 px-2.5 py-2 text-xs font-mono font-bold text-zinc-950"
+                className="w-full rounded-xl bg-[#F3F6FB] border border-slate-200 px-2.5 py-2 text-xs font-mono font-bold text-slate-900"
               >
                 {corridors.map((c) => (
                   <option key={c.code} value={c.code}>
@@ -202,14 +201,14 @@ export function CreateThreadModal({
             </div>
 
             <div>
-              <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
                 Halte ({corridorStops.length} Rute {corridorCode})
               </label>
               <select
                 aria-label="Halte pada koridor terpilih"
                 value={selectedStopId}
                 onChange={(e) => setSelectedStopId(e.target.value)}
-                className="w-full rounded-xl bg-white border border-zinc-300 px-2.5 py-2 text-xs font-semibold text-zinc-950"
+                className="w-full rounded-xl bg-[#F3F6FB] border border-slate-200 px-2.5 py-2 text-xs font-semibold text-slate-900"
               >
                 <option value="">Umum / Sepanjang Jalur</option>
                 {corridorStops.map((stop, idx) => (
@@ -222,16 +221,16 @@ export function CreateThreadModal({
           </div>
 
           {/* Route-Scoped Bus Code Dropdown & Title */}
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-2.5">
             <div>
-              <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
                 Kode Lambung
               </label>
               <select
                 aria-label="Kode lambung armada"
                 value={busCode}
                 onChange={(e) => setBusCode(e.target.value)}
-                className="w-full rounded-xl bg-white border border-zinc-300 px-2 py-2 font-mono text-xs font-bold text-zinc-950"
+                className="w-full rounded-xl bg-[#F3F6FB] border border-slate-200 px-2 py-2 font-mono text-xs font-bold text-[#0E3C8C]"
               >
                 <option value="">Umum</option>
                 {fleetCodes.map((code) => (
@@ -243,7 +242,7 @@ export function CreateThreadModal({
             </div>
 
             <div className="col-span-2">
-              <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
                 Judul Singkat
               </label>
               <input
@@ -251,14 +250,14 @@ export function CreateThreadModal({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Misal: Antrean panjang di peron..."
-                className="w-full rounded-xl bg-white border border-zinc-300 px-2.5 py-2 text-xs text-zinc-950 placeholder:text-zinc-400"
+                className="w-full rounded-xl bg-[#F3F6FB] border border-slate-200 px-2.5 py-2 text-xs text-slate-900 placeholder:text-slate-400"
               />
             </div>
           </div>
 
           {/* Content */}
           <div>
-            <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
               Detail Kondisi Lapangan
             </label>
             <textarea
@@ -267,16 +266,16 @@ export function CreateThreadModal({
               value={content}
               onChange={(e) => setContent(e.target.value)}
               placeholder="Jelaskan kondisi jalur, antrean halte, atau kenyamanan armada..."
-              className="w-full rounded-xl bg-white border border-zinc-300 px-3 py-2 text-xs text-zinc-950 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-950 resize-none"
+              className="w-full rounded-xl bg-[#F3F6FB] border border-slate-200 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E3C8C] resize-none"
             />
           </div>
 
           <button
             type="submit"
-            className="w-full py-2.5 px-4 rounded-2xl bg-zinc-950 text-white text-xs font-bold flex items-center justify-center gap-2 hover:bg-zinc-800 active:scale-[0.99] transition"
+            className="w-full py-2.5 px-4 rounded-2xl bg-[#F58220] hover:bg-[#E07112] text-white text-xs font-extrabold flex items-center justify-center gap-2 active:scale-[0.99] transition shadow-sm"
           >
             <Send className="w-3.5 h-3.5" />
-            Publikasikan ke Linimasa TJ Pulse
+            Publikasikan ke Sahabat Tije
           </button>
         </form>
       </div>

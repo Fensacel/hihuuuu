@@ -13,11 +13,6 @@ interface MapControlsProps {
   onToggleAllFleet: () => void;
 }
 
-/**
- * Vertical spatial map control dock positioned with strict clearance:
- * - Mobile (< md): fixed right-3.5 top-[25vh] -translate-y-1/2 z-20 (always above 50vh sheet)
- * - Desktop (>= md): md:top-auto md:bottom-6 md:translate-y-0
- */
 export function MapControls({
   onZoomIn,
   onZoomOut,
@@ -39,17 +34,17 @@ export function MapControls({
           onClick={onZoomIn}
           title="Perbesar peta"
           aria-label="Perbesar peta"
-          className="h-9 w-9 rounded-xl flex items-center justify-center text-zinc-900 hover:bg-zinc-900/8 active:scale-95 transition"
+          className="h-9 w-9 rounded-xl flex items-center justify-center text-[#0E3C8C] hover:bg-[#EEF4FF] active:scale-95 transition"
         >
           <Plus className="w-4 h-4" />
         </button>
-        <div className="h-px w-6 mx-auto bg-zinc-200/90" />
+        <div className="h-px w-6 mx-auto bg-slate-200" />
         <button
           type="button"
           onClick={onZoomOut}
           title="Perkecil peta"
           aria-label="Perkecil peta"
-          className="h-9 w-9 rounded-xl flex items-center justify-center text-zinc-900 hover:bg-zinc-900/8 active:scale-95 transition"
+          className="h-9 w-9 rounded-xl flex items-center justify-center text-[#0E3C8C] hover:bg-[#EEF4FF] active:scale-95 transition"
         >
           <Minus className="w-4 h-4" />
         </button>
@@ -71,8 +66,8 @@ export function MapControls({
           aria-pressed={show3DBuildings}
           className={`h-9 w-9 rounded-xl flex flex-col items-center justify-center transition active:scale-95 ${
             show3DBuildings
-              ? "bg-zinc-950 text-white shadow-sm"
-              : "bg-white text-zinc-950 border border-zinc-300 hover:bg-zinc-100"
+              ? "bg-[#0E3C8C] text-white shadow-sm"
+              : "bg-white text-[#0E3C8C] border border-slate-200 hover:bg-[#EEF4FF]"
           }`}
         >
           <Box className="w-3.5 h-3.5" />
@@ -93,8 +88,8 @@ export function MapControls({
           aria-pressed={showAllFleet}
           className={`h-9 w-9 rounded-xl flex items-center justify-center transition active:scale-95 ${
             showAllFleet
-              ? "bg-zinc-950 text-white shadow-sm"
-              : "text-zinc-800 hover:bg-zinc-900/8"
+              ? "bg-[#F58220] text-white shadow-sm"
+              : "text-[#0E3C8C] hover:bg-[#EEF4FF]"
           }`}
         >
           <Bus className="w-4 h-4" />
@@ -105,7 +100,7 @@ export function MapControls({
           onClick={onResetCamera}
           title="Reset sudut kamera & utara"
           aria-label="Reset kamera"
-          className="h-9 w-9 rounded-xl flex items-center justify-center text-zinc-800 hover:bg-zinc-900/8 active:scale-95 transition"
+          className="h-9 w-9 rounded-xl flex items-center justify-center text-[#0E3C8C] hover:bg-[#EEF4FF] active:scale-95 transition"
         >
           <Compass className="w-4 h-4" />
         </button>

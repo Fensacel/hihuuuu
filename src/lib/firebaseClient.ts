@@ -1,5 +1,6 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import {
+  GoogleAuthProvider,
   getAuth,
   signInAnonymously,
   type Auth,
@@ -56,6 +57,12 @@ export function getFirebaseAuth(): Auth | null {
     cachedAuth = getAuth(app);
   }
   return cachedAuth;
+}
+
+export function getGoogleProvider(): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+  return provider;
 }
 
 /**

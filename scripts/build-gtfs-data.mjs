@@ -5,6 +5,7 @@ const GTFS_DIR = process.argv[2] || "c:/Users/ftyvf/Downloads/file_gtfs";
 const OUT_FILE = path.resolve(process.cwd(), "public/data/gtfs-corridors.json");
 
 const CORE_HUBS = [
+  { id: "HUB_RAGUNAN", coord: [106.819, -6.306], keywords: ["ragunan"] },
   { id: "HUB_BLOK_M", coord: [106.8019, -6.2433], keywords: ["blok m"] },
   { id: "HUB_CSW", coord: [106.7987, -6.2385], keywords: ["csw", "asean"] },
   { id: "HUB_SEMANGGI", coord: [106.8136, -6.2215], keywords: ["semanggi"] },
