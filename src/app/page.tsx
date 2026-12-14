@@ -9,6 +9,7 @@ import {
   PenLine,
   Radio,
   Search,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import type {
@@ -30,6 +31,11 @@ import {
   CREW_BROADCAST_EVENT,
   loadCrewBroadcasts,
 } from "@/lib/crewStatusStore";
+import {
+  THREADS_UPDATED_EVENT,
+  loadMergedThreads,
+  saveAllThreads,
+} from "@/lib/threadStore";
 import { getEscalatedIncidents } from "@/lib/hypeEngine";
 import {
   DEFAULT_USER_PROFILE,
@@ -82,27 +88,24 @@ function TjPulseWorkspace() {
   const [userProfile, setUserProfile] =
     useState<UserProfile>(DEFAULT_USER_PROFILE);
 
-  // Hydrate persisted commuter profile, user/crew threads & live crew broadcasts after mount
+  // Hydrate persisted commuter profile, unified threads (synced with /admin & /crew) & live crew broadcasts
   useEffect(() => {
     setUserProfile(loadUserProfile());
     setCrewBroadcasts(loadCrewBroadcasts());
+    setThreads(loadMergedThreads());
 
     const syncBroadcasts = () => setCrewBroadcasts(loadCrewBroadcasts());
+    const syncThreads = () => setThreads(loadMergedThreads());
     window.addEventListener("storage", syncBroadcasts);
+    window.addEventListener("storage", syncThreads);
     window.addEventListener(CREW_BROADCAST_EVENT, syncBroadcasts);
-
-    const savedCustom = loadCustomUserThreads();
-    if (savedCustom.length > 0) {
-      setThreads((prev) => {
-        const existingIds = new Set(prev.map((t) => t.id));
-        const fresh = savedCustom.filter((t) => !existingIds.has(t.id));
-        return fresh.length > 0 ? [...fresh, ...prev] : prev;
-      });
-    }
+    window.addEventListener(THREADS_UPDATED_EVENT, syncThreads);
 
     return () => {
       window.removeEventListener("storage", syncBroadcasts);
+      window.removeEventListener("storage", syncThreads);
       window.removeEventListener(CREW_BROADCAST_EVENT, syncBroadcasts);
+      window.removeEventListener(THREADS_UPDATED_EVENT, syncThreads);
     };
   }, []);
 
@@ -194,10 +197,15 @@ function TjPulseWorkspace() {
     [router]
   );
 
+  const liveThreads = useMemo(
+    () => threads.filter((t) => !t.archived),
+    [threads]
+  );
+
   // Reactive escalated incidents for Obsidian Incident Banner
   const escalatedIncidents = useMemo(
-    () => getEscalatedIncidents(threads),
-    [threads]
+    () => getEscalatedIncidents(liveThreads),
+    [liveThreads]
   );
 
   // Reactive Dijkstra itinerary (recomputes automatically when threads or corridors change!)
@@ -205,7 +213,7 @@ function TjPulseWorkspace() {
     if (!showDetourPlanner) return null;
     return findBestTjRoute(
       corridors,
-      threads,
+      liveThreads,
       originHubId,
       destinationHubId,
       avoidIncidents
@@ -213,7 +221,7 @@ function TjPulseWorkspace() {
   }, [
     showDetourPlanner,
     corridors,
-    threads,
+    liveThreads,
     originHubId,
     destinationHubId,
     avoidIncidents,
@@ -309,7 +317,7 @@ function TjPulseWorkspace() {
         hubId: draft.hubId,
         stopName: draft.stopName ?? hub?.name,
         busCode: draft.busCode,
-        coordinate: hub?.coordinate,
+        coordinate: draft.coordinate ?? hub?.coordinate,
         authorName: userProfile.name,
         authorHandle: userProfile.handle,
         title: draft.title,
@@ -324,7 +332,11 @@ function TjPulseWorkspace() {
           draft.category !== "incident" ? "Menunggu Respons" : undefined,
         comments: [],
       };
-      setThreads((prev) => [newThread, ...prev]);
+      setThreads((prev) => {
+        const next = [newThread, ...prev];
+        saveAllThreads(next);
+        return next;
+      });
       const existingCustom = loadCustomUserThreads();
       saveCustomUserThreads([newThread, ...existingCustom]);
       setActiveTab("feed");
@@ -333,8 +345,8 @@ function TjPulseWorkspace() {
   );
 
   const handleEcho = useCallback((threadId: string) => {
-    setThreads((prev) =>
-      prev.map((t) =>
+    setThreads((prev) => {
+      const next = prev.map((t) =>
         t.id === threadId
           ? {
               ...t,
@@ -342,13 +354,15 @@ function TjPulseWorkspace() {
               echoCount: t.userEchoed ? Math.max(0, t.echoCount - 1) : t.echoCount + 1,
             }
           : t
-      )
-    );
+      );
+      saveAllThreads(next);
+      return next;
+    });
   }, []);
 
   const handleUpvote = useCallback((threadId: string) => {
-    setThreads((prev) =>
-      prev.map((t) =>
+    setThreads((prev) => {
+      const next = prev.map((t) =>
         t.id === threadId
           ? {
               ...t,
@@ -358,46 +372,56 @@ function TjPulseWorkspace() {
                 : t.upvotesCount + 1,
             }
           : t
-      )
-    );
+      );
+      saveAllThreads(next);
+      return next;
+    });
   }, []);
 
   const handleVoteStillHappening = useCallback((threadId: string) => {
     setUserProfile(incrementUserStat("verificationsCount"));
-    setThreads((prev) =>
-      prev.map((t) => {
+    setThreads((prev) => {
+      const next = prev.map((t) => {
         if (t.id !== threadId) return t;
         const nextStill = t.stillHappeningCount + 1;
         return {
           ...t,
           stillHappeningCount: nextStill,
           userVotedStill: true,
-          status: t.clearedCount > nextStill ? "resolved" : "active",
+          status: (t.clearedCount > nextStill ? "resolved" : "active") as
+            | "resolved"
+            | "active",
         };
-      })
-    );
+      });
+      saveAllThreads(next);
+      return next;
+    });
   }, []);
 
   const handleVoteCleared = useCallback((threadId: string) => {
     setUserProfile(incrementUserStat("verificationsCount"));
-    setThreads((prev) =>
-      prev.map((t) => {
+    setThreads((prev) => {
+      const next = prev.map((t) => {
         if (t.id !== threadId) return t;
         const nextCleared = t.clearedCount + 1;
         return {
           ...t,
           clearedCount: nextCleared,
           userVotedCleared: true,
-          status: nextCleared > t.stillHappeningCount ? "resolved" : "active",
+          status: (nextCleared > t.stillHappeningCount
+            ? "resolved"
+            : "active") as "resolved" | "active",
         };
-      })
-    );
+      });
+      saveAllThreads(next);
+      return next;
+    });
   }, []);
 
   const handleAddComment = useCallback(
     (threadId: string, content: string) => {
-      setThreads((prev) =>
-        prev.map((t) =>
+      setThreads((prev) => {
+        const next = prev.map((t) =>
           t.id === threadId
             ? {
                 ...t,
@@ -414,8 +438,10 @@ function TjPulseWorkspace() {
                 ],
               }
             : t
-        )
-      );
+        );
+        saveAllThreads(next);
+        return next;
+      });
     },
     [userProfile.handle, userProfile.name]
   );
@@ -460,7 +486,7 @@ function TjPulseWorkspace() {
       {/* Full-Bleed 3D White-Clay Spatial Map */}
       <SpatialMap3D
         corridors={corridors}
-        threads={threads}
+        threads={liveThreads}
         crewBroadcasts={crewBroadcasts}
         serviceFilter={serviceFilter}
         selectedCorridorCode={selectedCorridorCode}
@@ -497,6 +523,15 @@ function TjPulseWorkspace() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <Link
+            href="/admin"
+            title="Dashboard Admin & Moderator"
+            aria-label="Buka dashboard admin"
+            className="h-8 w-8 rounded-xl bg-white border border-zinc-300 text-zinc-900 inline-flex items-center justify-center hover:bg-zinc-950 hover:text-white hover:border-zinc-950 active:scale-95 transition shrink-0"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+          </Link>
+
           <Link
             href="/crew"
             title="Panel Petugas Armada (Pramudi & Pramugara)"
@@ -663,7 +698,7 @@ function TjPulseWorkspace() {
             ) : selectedCorridor ? (
               <CorridorDetailView
                 corridor={selectedCorridor}
-                threads={threads}
+                threads={liveThreads}
                 onBack={() => setSelectedCorridorCode(null)}
                 onSelectBusById={(busId) => handleSelectBus(busId)}
                 onOpenDetourForCorridor={handleOpenDetourForIncident}
@@ -672,7 +707,7 @@ function TjPulseWorkspace() {
             ) : (
               <RouteDirectoryPanel
                 corridors={corridors}
-                threads={threads}
+                threads={liveThreads}
                 searchQuery={searchQuery}
                 serviceFilter={serviceFilter}
                 onChangeServiceFilter={setServiceFilter}

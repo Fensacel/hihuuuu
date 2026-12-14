@@ -2,14 +2,14 @@ import type {
   BusCrewBroadcast,
   BusMotionStatus,
   BusOperationalStatus,
-  HubId,
   SocialThread,
+  TjStop,
 } from "@/types/tj";
-import { TJ_HUBS } from "@/data/mockTjData";
 import {
   loadCustomUserThreads,
   saveCustomUserThreads,
 } from "@/lib/userProfileStore";
+import { prependThreadToStore } from "@/lib/threadStore";
 
 const CREW_BROADCASTS_KEY = "tj_pulse_crew_broadcasts_v1";
 export const CREW_BROADCAST_EVENT = "tj-pulse-crew-broadcast-updated";
@@ -123,10 +123,9 @@ export function clearBusCrewBroadcast(
 
 export function publishCrewBroadcastThread(
   broadcast: BusCrewBroadcast,
-  hubId?: HubId
+  stop?: TjStop
 ): SocialThread {
   const meta = OPERATIONAL_STATUS_META[broadcast.status];
-  const hub = hubId ? TJ_HUBS[hubId] : undefined;
   const isTrouble = broadcast.status === "trouble";
 
   const extraInfo: string[] = [];
@@ -142,10 +141,10 @@ export function publishCrewBroadcastThread(
     id: `thr-crew-${Date.now().toString(36)}`,
     category: isTrouble ? "incident" : "suggestion",
     corridorCode: broadcast.corridorCode,
-    hubId: hub?.id,
-    stopName: hub?.name,
+    hubId: stop?.hubId,
+    stopName: stop?.name,
     busCode: broadcast.busCode,
-    coordinate: hub?.coordinate,
+    coordinate: stop?.coordinate,
     authorName: broadcast.crewName,
     authorHandle:
       broadcast.crewRole === "Pramudi" ? "@pramudi_tj" : "@pramugara_tj",
@@ -165,6 +164,7 @@ export function publishCrewBroadcastThread(
 
   const existing = loadCustomUserThreads();
   saveCustomUserThreads([thread, ...existing]);
+  prependThreadToStore(thread);
   return thread;
 }
 

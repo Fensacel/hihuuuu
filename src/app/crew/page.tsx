@@ -20,14 +20,9 @@ import type {
   BusCrewBroadcast,
   BusOperationalStatus,
   CrewRole,
-  HubId,
   TjCorridor,
 } from "@/types/tj";
-import {
-  FLEET_CODES_BY_CORRIDOR,
-  TJ_CORRIDORS,
-  TJ_HUB_LIST,
-} from "@/data/mockTjData";
+import { FLEET_CODES_BY_CORRIDOR, TJ_CORRIDORS } from "@/data/mockTjData";
 import {
   CREW_BROADCAST_EVENT,
   OPERATIONAL_STATUS_META,
@@ -98,7 +93,7 @@ export default function CrewConsolePage() {
     OPERATIONAL_STATUS_META.charging_ev.defaultNote
   );
   const [alsoPublishFeed, setAlsoPublishFeed] = useState<boolean>(true);
-  const [hubId, setHubId] = useState<HubId>("HUB_DUKUH_ATAS");
+  const [selectedStopId, setSelectedStopId] = useState<string>("");
   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
 
   // Hydrate GTFS routes + persisted broadcasts after mount
@@ -143,12 +138,27 @@ export default function CrewConsolePage() {
     [corridorCode, selectedCorridor]
   );
 
-  // Keep busCode valid when corridor changes
+  const corridorStops = useMemo(
+    () => selectedCorridor?.stops ?? [],
+    [selectedCorridor]
+  );
+
+  // Keep busCode & stop selection valid when corridor changes
   useEffect(() => {
     if (!fleetCodes.includes(busCode) && fleetCodes.length > 0) {
       setBusCode(fleetCodes[0]);
     }
   }, [fleetCodes, busCode]);
+
+  useEffect(() => {
+    if (corridorStops.length === 0) {
+      setSelectedStopId("");
+      return;
+    }
+    if (!corridorStops.some((s) => s.id === selectedStopId)) {
+      setSelectedStopId(corridorStops[0].id);
+    }
+  }, [corridorStops, selectedStopId]);
 
   const handleSelectStatus = (nextStatus: BusOperationalStatus) => {
     setSelectedStatus(nextStatus);
@@ -190,7 +200,8 @@ export default function CrewConsolePage() {
     setBroadcasts({ ...nextMap });
 
     if (alsoPublishFeed && selectedStatus !== "operating") {
-      publishCrewBroadcastThread(payload, hubId);
+      const chosenStop = corridorStops.find((s) => s.id === selectedStopId);
+      publishCrewBroadcastThread(payload, chosenStop);
     }
 
     const meta = OPERATIONAL_STATUS_META[selectedStatus];
@@ -260,6 +271,12 @@ export default function CrewConsolePage() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <Link
+                href="/admin"
+                className="px-3 py-1.5 rounded-xl bg-white border border-zinc-200 text-zinc-800 text-xs font-semibold hover:bg-zinc-50 transition"
+              >
+                Admin
+              </Link>
               <Link
                 href="/?tab=feed"
                 className="px-3 py-1.5 rounded-xl bg-white border border-zinc-200 text-zinc-800 text-xs font-semibold hover:bg-zinc-50 transition"
@@ -522,16 +539,17 @@ export default function CrewConsolePage() {
                   {alsoPublishFeed && (
                     <div>
                       <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1">
-                        Lokasi Halte / Simpul Terdekat
+                        Lokasi Halte Terdekat (Rute {corridorCode})
                       </label>
                       <select
-                        value={hubId}
-                        onChange={(e) => setHubId(e.target.value as HubId)}
+                        value={selectedStopId}
+                        onChange={(e) => setSelectedStopId(e.target.value)}
                         className="w-full rounded-xl bg-zinc-50 border border-zinc-300 px-3 py-2 text-xs font-semibold text-zinc-950"
                       >
-                        {TJ_HUB_LIST.map((h) => (
-                          <option key={h.id} value={h.id}>
-                            {h.name}
+                        <option value="">Umum / Sepanjang Jalur</option>
+                        {corridorStops.map((stop, idx) => (
+                          <option key={stop.id} value={stop.id}>
+                            #{idx + 1} · {stop.name}
                           </option>
                         ))}
                       </select>

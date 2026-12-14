@@ -41,6 +41,13 @@ import {
   saveCustomUserThreads,
   saveUserProfile,
 } from "@/lib/userProfileStore";
+import {
+  THREADS_UPDATED_EVENT,
+  adminDeleteThread,
+  loadMergedThreads,
+  prependThreadToStore,
+  saveAllThreads,
+} from "@/lib/threadStore";
 import { TjPulseLogo } from "@/components/navigation/TjPulseLogo";
 import { CreateThreadModal } from "@/components/modals/CreateThreadModal";
 
@@ -54,7 +61,8 @@ const HISTORY_FILTERS: Array<{ id: "all" | ThreadCategory; label: string }> = [
 
 export default function UserProfilePage() {
   const [profile, setProfile] = useState<UserProfile>(DEFAULT_USER_PROFILE);
-  const [customThreads, setCustomThreads] = useState<SocialThread[]>([]);
+  const [allThreads, setAllThreads] = useState<SocialThread[]>(INITIAL_THREADS);
+  const [customThreadIds, setCustomThreadIds] = useState<string[]>([]);
   const [corridors, setCorridors] = useState<TjCorridor[]>(TJ_CORRIDORS);
   const [categoryFilter, setCategoryFilter] = useState<"all" | ThreadCategory>(
     "all"
@@ -68,7 +76,7 @@ export default function UserProfilePage() {
   );
   const [modalOpen, setModalOpen] = useState(false);
 
-  // Hydrate persisted profile, user-authored threads & GTFS corridor colors after mount (zero SSR mismatch)
+  // Hydrate persisted profile, unified threads (with admin status updates!) & GTFS corridor colors
   useEffect(() => {
     const loadedProfile = loadUserProfile();
     setProfile(loadedProfile);
@@ -76,7 +84,16 @@ export default function UserProfilePage() {
     setDraftHandle(loadedProfile.handle);
     setDraftRole(loadedProfile.roleTitle);
     setDraftCorridor(loadedProfile.primaryCorridor);
-    setCustomThreads(loadCustomUserThreads());
+    setAllThreads(loadMergedThreads());
+    setCustomThreadIds(
+      loadCustomUserThreads()
+        .filter((t) => !t.isOfficialCrew)
+        .map((t) => t.id)
+    );
+
+    const syncThreads = () => setAllThreads(loadMergedThreads());
+    window.addEventListener("storage", syncThreads);
+    window.addEventListener(THREADS_UPDATED_EVENT, syncThreads);
 
     let cancelled = false;
     fetch("/data/gtfs-corridors.json")
@@ -91,6 +108,8 @@ export default function UserProfilePage() {
       });
     return () => {
       cancelled = true;
+      window.removeEventListener("storage", syncThreads);
+      window.removeEventListener(THREADS_UPDATED_EVENT, syncThreads);
     };
   }, []);
 
@@ -102,17 +121,20 @@ export default function UserProfilePage() {
     return map;
   }, [corridors]);
 
-  // Combine newly created custom threads + deterministic default user threads
+  // Personal commuter threads reflecting live status updates from /admin
   const myThreads = useMemo(() => {
-    const seedOwned = INITIAL_THREADS.filter((t) =>
-      DEFAULT_USER_OWNED_THREAD_IDS.includes(t.id)
-    ).map((t) => ({
-      ...t,
-      authorName: profile.name,
-      authorHandle: profile.handle,
-    }));
-    return [...customThreads, ...seedOwned];
-  }, [customThreads, profile.name, profile.handle]);
+    const ownedSet = new Set([
+      ...DEFAULT_USER_OWNED_THREAD_IDS,
+      ...customThreadIds,
+    ]);
+    return allThreads
+      .filter((t) => !t.isOfficialCrew && ownedSet.has(t.id))
+      .map((t) => ({
+        ...t,
+        authorName: profile.name,
+        authorHandle: profile.handle,
+      }));
+  }, [allThreads, customThreadIds, profile.name, profile.handle]);
 
   const filteredMyThreads = useMemo(() => {
     if (categoryFilter === "all") return myThreads;
@@ -203,7 +225,7 @@ export default function UserProfilePage() {
       hubId: draft.hubId,
       stopName: draft.stopName ?? hub?.name,
       busCode: draft.busCode,
-      coordinate: hub?.coordinate,
+      coordinate: draft.coordinate ?? hub?.coordinate,
       authorName: profile.name,
       authorHandle: profile.handle,
       title: draft.title,
@@ -218,15 +240,20 @@ export default function UserProfilePage() {
         draft.category !== "incident" ? "Menunggu Respons" : undefined,
       comments: [],
     };
-    const nextCustom = [newThread, ...customThreads];
-    setCustomThreads(nextCustom);
+    const nextAll = prependThreadToStore(newThread);
+    setAllThreads(nextAll);
+    const nextCustom = [newThread, ...loadCustomUserThreads()];
     saveCustomUserThreads(nextCustom);
+    setCustomThreadIds((prev) => [newThread.id, ...prev]);
   };
 
   const handleDeleteCustomThread = (id: string) => {
-    const nextCustom = customThreads.filter((t) => t.id !== id);
-    setCustomThreads(nextCustom);
+    const nextAll = adminDeleteThread(allThreads, id);
+    setAllThreads(nextAll);
+    saveAllThreads(nextAll);
+    const nextCustom = loadCustomUserThreads().filter((t) => t.id !== id);
     saveCustomUserThreads(nextCustom);
+    setCustomThreadIds((prev) => prev.filter((x) => x !== id));
   };
 
   const primaryColor = corridorColorMap.get(profile.primaryCorridor) ?? {
@@ -270,6 +297,12 @@ export default function UserProfilePage() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <Link
+                href="/admin"
+                className="px-3 py-1.5 rounded-xl bg-white border border-zinc-200 text-zinc-800 text-xs font-semibold hover:bg-zinc-50 transition"
+              >
+                Admin
+              </Link>
               <Link
                 href="/crew"
                 className="px-3 py-1.5 rounded-xl bg-white border border-zinc-200 text-zinc-800 text-xs font-semibold hover:bg-zinc-50 transition"
@@ -396,9 +429,9 @@ export default function UserProfilePage() {
                     onChange={(e) => setDraftCorridor(e.target.value)}
                     className="w-full rounded-xl bg-white border border-zinc-300 px-3 py-2 font-mono text-xs font-bold text-zinc-950"
                   >
-                    {corridors.slice(0, 49).map((c) => (
+                    {corridors.map((c) => (
                       <option key={c.code} value={c.code}>
-                        {c.code} — {c.name}
+                        {c.code} — {c.name} ({c.serviceType})
                       </option>
                     ))}
                   </select>
@@ -618,7 +651,7 @@ export default function UserProfilePage() {
                 </div>
               ) : (
                 filteredMyThreads.map((thread) => {
-                  const isCustom = customThreads.some((c) => c.id === thread.id);
+                  const isCustom = customThreadIds.includes(thread.id);
                   const hype = isThreadHype(thread);
                   const hypeScore = computeHypeScore(thread);
                   const followUpStatus =

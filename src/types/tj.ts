@@ -195,6 +195,8 @@ export interface SocialThread {
   userVotedCleared?: boolean;
   isOfficialCrew?: boolean;
   crewRole?: CrewRole;
+  archived?: boolean;
+  resolvedByAdmin?: boolean;
 }
 
 export interface TransitTransferPoint {
@@ -246,6 +248,7 @@ export interface NewThreadDraft {
   corridorCode: string;
   hubId?: HubId;
   stopName?: string;
+  coordinate?: LngLat;
   busCode?: string;
   title: string;
   content: string;

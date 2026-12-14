@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { Clock, Flame } from "lucide-react";
+import { Archive, Clock, Flame } from "lucide-react";
 import type {
   HubId,
   LngLat,
@@ -11,6 +11,7 @@ import type {
   TjCorridor,
 } from "@/types/tj";
 import { computeHypeScore } from "@/lib/hypeEngine";
+import { isThreadCompleted } from "@/lib/threadStore";
 import { InlineComposer } from "@/components/feed/InlineComposer";
 import { ThreadCard } from "@/components/feed/ThreadCard";
 
@@ -54,13 +55,24 @@ export function SocialFeedView({
   onOpenDetour,
 }: SocialFeedViewProps) {
   const [sortMode, setSortMode] = useState<"hype" | "latest">("hype");
+  const [feedScope, setFeedScope] = useState<"active" | "archive">("active");
   const [categoryFilter, setCategoryFilter] = useState<"all" | ThreadCategory>(
     initialCategoryFilter
+  );
+
+  const archiveCount = useMemo(
+    () => threads.filter((t) => t.archived || isThreadCompleted(t)).length,
+    [threads]
   );
 
   const visibleThreads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = threads.filter((t) => {
+      if (feedScope === "active") {
+        if (t.archived) return false;
+      } else {
+        if (!t.archived && !isThreadCompleted(t)) return false;
+      }
       if (categoryFilter !== "all" && t.category !== categoryFilter) {
         return false;
       }
@@ -80,7 +92,7 @@ export function SocialFeedView({
       }
       return a.minutesAgo - b.minutesAgo;
     });
-  }, [threads, searchQuery, categoryFilter, sortMode]);
+  }, [threads, searchQuery, categoryFilter, sortMode, feedScope]);
 
   return (
     <div className="space-y-3 pb-6">
@@ -91,8 +103,8 @@ export function SocialFeedView({
         onOpenFullModal={onOpenFullModal}
       />
 
-      {/* Sort Toggle & Category Pills */}
-      <div className="flex items-center justify-between gap-2">
+      {/* Sort Toggle & Active / Archive Switch */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="inline-flex rounded-full bg-zinc-200/80 p-0.5">
           <button
             type="button"
@@ -120,9 +132,24 @@ export function SocialFeedView({
           </button>
         </div>
 
-        <span className="font-mono text-[10px] text-zinc-500">
-          {visibleThreads.length} utas
-        </span>
+        <button
+          type="button"
+          onClick={() =>
+            setFeedScope((s) => (s === "active" ? "archive" : "active"))
+          }
+          className={`px-2.5 py-1 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 border transition ${
+            feedScope === "archive"
+              ? "bg-zinc-950 text-white border-zinc-950"
+              : "bg-white/90 text-zinc-700 border-zinc-200 hover:bg-white"
+          }`}
+        >
+          <Archive className="w-3 h-3" />
+          <span>
+            {feedScope === "archive"
+              ? "Tampilkan Aktif"
+              : `Arsip Selesai (${archiveCount})`}
+          </span>
+        </button>
       </div>
 
       {/* Category Filter Strip */}

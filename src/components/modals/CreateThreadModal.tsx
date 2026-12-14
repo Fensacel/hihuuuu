@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Send, X } from "lucide-react";
-import type { HubId, NewThreadDraft, ThreadCategory, TjCorridor } from "@/types/tj";
-import { TJ_CORRIDORS, TJ_HUB_LIST } from "@/data/mockTjData";
+import type { NewThreadDraft, ThreadCategory, TjCorridor } from "@/types/tj";
+import { FLEET_CODES_BY_CORRIDOR, TJ_CORRIDORS } from "@/data/mockTjData";
+import { getFleetCodesForCorridor } from "@/lib/crewStatusStore";
 
 interface CreateThreadModalProps {
   open: boolean;
@@ -33,10 +34,30 @@ export function CreateThreadModal({
 }: CreateThreadModalProps) {
   const [category, setCategory] = useState<ThreadCategory>(initialCategory);
   const [corridorCode, setCorridorCode] = useState(initialCorridorCode);
-  const [hubId, setHubId] = useState<HubId | "">("HUB_DUKUH_ATAS");
+  const [selectedStopId, setSelectedStopId] = useState<string>("");
   const [busCode, setBusCode] = useState(initialBusCode);
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
+
+  const selectedCorridor = useMemo(
+    () => corridors.find((c) => c.code === corridorCode) ?? corridors[0],
+    [corridors, corridorCode]
+  );
+
+  const corridorStops = useMemo(
+    () => selectedCorridor?.stops ?? [],
+    [selectedCorridor]
+  );
+
+  const fleetCodes = useMemo(
+    () =>
+      getFleetCodesForCorridor(
+        corridorCode,
+        FLEET_CODES_BY_CORRIDOR,
+        selectedCorridor?.activeFleetCount ?? 6
+      ),
+    [corridorCode, selectedCorridor]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -44,12 +65,35 @@ export function CreateThreadModal({
     setCorridorCode(initialCorridorCode);
     setBusCode(initialBusCode);
     if (initialBusCode && initialCategory === "incident") {
-      setTitle(`Armada ${initialBusCode} tertahan di Koridor ${initialCorridorCode}`);
+      setTitle(
+        `Armada ${initialBusCode} tertahan di Koridor ${initialCorridorCode}`
+      );
     } else {
       setTitle("");
     }
     setContent("");
   }, [open, initialCategory, initialCorridorCode, initialBusCode]);
+
+  // Keep stop selection valid & scoped to the currently chosen corridor
+  useEffect(() => {
+    if (!open) return;
+    if (corridorStops.length === 0) {
+      setSelectedStopId("");
+      return;
+    }
+    const stillValid = corridorStops.some((s) => s.id === selectedStopId);
+    if (!stillValid) {
+      setSelectedStopId(corridorStops[0].id);
+    }
+  }, [open, corridorStops, selectedStopId]);
+
+  // Keep busCode selection valid & scoped to the currently chosen corridor
+  useEffect(() => {
+    if (!open) return;
+    if (busCode && !fleetCodes.includes(busCode)) {
+      setBusCode("");
+    }
+  }, [open, fleetCodes, busCode]);
 
   useEffect(() => {
     if (!open) return;
@@ -72,14 +116,15 @@ export function CreateThreadModal({
         : trimmedContent);
     if (!trimmedContent) return;
 
-    const selectedHub = TJ_HUB_LIST.find((h) => h.id === hubId);
+    const chosenStop = corridorStops.find((s) => s.id === selectedStopId);
 
     onSubmit({
       category,
       corridorCode,
-      hubId: selectedHub?.id,
-      stopName: selectedHub?.name,
-      busCode: busCode.trim() || undefined,
+      hubId: chosenStop?.hubId,
+      stopName: chosenStop?.name,
+      coordinate: chosenStop?.coordinate,
+      busCode: busCode || undefined,
       title: trimmedTitle,
       content: trimmedContent,
     });
@@ -136,13 +181,14 @@ export function CreateThreadModal({
             ))}
           </div>
 
-          {/* Corridor & Hub */}
+          {/* Corridor & Route-Scoped Stop */}
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1">
                 Koridor TJ
               </label>
               <select
+                aria-label="Koridor TJ"
                 value={corridorCode}
                 onChange={(e) => setCorridorCode(e.target.value)}
                 className="w-full rounded-xl bg-white border border-zinc-300 px-2.5 py-2 text-xs font-mono font-bold text-zinc-950"
@@ -157,36 +203,43 @@ export function CreateThreadModal({
 
             <div>
               <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1">
-                Halte / Simpul
+                Halte ({corridorStops.length} Rute {corridorCode})
               </label>
               <select
-                value={hubId}
-                onChange={(e) => setHubId(e.target.value as HubId | "")}
+                aria-label="Halte pada koridor terpilih"
+                value={selectedStopId}
+                onChange={(e) => setSelectedStopId(e.target.value)}
                 className="w-full rounded-xl bg-white border border-zinc-300 px-2.5 py-2 text-xs font-semibold text-zinc-950"
               >
                 <option value="">Umum / Sepanjang Jalur</option>
-                {TJ_HUB_LIST.map((h) => (
-                  <option key={h.id} value={h.id}>
-                    {h.name}
+                {corridorStops.map((stop, idx) => (
+                  <option key={stop.id} value={stop.id}>
+                    #{idx + 1} · {stop.name}
                   </option>
                 ))}
               </select>
             </div>
           </div>
 
-          {/* Bus Code & Title */}
+          {/* Route-Scoped Bus Code Dropdown & Title */}
           <div className="grid grid-cols-3 gap-2">
             <div>
               <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-500 mb-1">
                 Kode Lambung
               </label>
-              <input
-                type="text"
+              <select
+                aria-label="Kode lambung armada"
                 value={busCode}
                 onChange={(e) => setBusCode(e.target.value)}
-                placeholder="TJ-0412"
-                className="w-full rounded-xl bg-white border border-zinc-300 px-2.5 py-2 font-mono text-xs text-zinc-950 placeholder:text-zinc-400"
-              />
+                className="w-full rounded-xl bg-white border border-zinc-300 px-2 py-2 font-mono text-xs font-bold text-zinc-950"
+              >
+                <option value="">Umum</option>
+                {fleetCodes.map((code) => (
+                  <option key={code} value={code}>
+                    {code}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div className="col-span-2">
