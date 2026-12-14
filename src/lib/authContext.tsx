@@ -286,7 +286,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           );
         } else if (message.includes("network-request-failed")) {
           setAuthError(
-            "Gagal terhubung ke server Google Auth (network-request-failed). Coba tombol 'Masuk via Redirect' di bawah, pastikan sinyal 5G/Wi-Fi stabil, atau nonaktifkan AdBlocker/DNS pemblokir."
+            "Gagal terhubung ke server Google Auth (network-request-failed). Pastikan sinyal 5G/Wi-Fi stabil atau nonaktifkan AdBlocker/DNS pemblokir lalu coba lagi."
           );
         } else {
           setAuthError(`Login Google gagal: ${message}`);

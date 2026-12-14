@@ -92,14 +92,6 @@ export default function LoginPage() {
     }
   };
 
-  const handleGoogleRedirectLogin = async () => {
-    setSubmitting(true);
-    await signInWithGoogleRole(selectedRole, accessCode, {
-      forceRedirect: true,
-    });
-    setSubmitting(false);
-  };
-
   return (
     <main className="h-[100dvh] w-full overflow-y-auto bg-[#0E3C8C] flex flex-col lg:flex-row">
       {/* Left Brand Panel — Inspired by Official "tije" Blue Identity */}
@@ -323,16 +315,6 @@ export default function LoginPage() {
                         : "Admin"
                   }`}
             </span>
-          </button>
-
-          {/* Secondary Redirect Mode Button for Mobile / PWA */}
-          <button
-            type="button"
-            disabled={submitting || loading}
-            onClick={() => void handleGoogleRedirectLogin()}
-            className="w-full py-2 px-4 rounded-xl bg-[#EEF4FF] hover:bg-[#DDE9FF] text-[#0E3C8C] text-[11px] font-bold transition disabled:opacity-50"
-          >
-            Login lewat Redirect Halaman Penuh (Direkomendasikan untuk HP / PWA)
           </button>
 
           <p className="text-[11px] text-center text-slate-400 leading-relaxed">

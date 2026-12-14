@@ -46,7 +46,6 @@ import {
   subscribeThreadsRealtime,
   syncThreadToFirestore,
 } from "@/lib/threadStore";
-import { getEscalatedIncidents } from "@/lib/hypeEngine";
 import {
   DEFAULT_USER_PROFILE,
   getInitials,
@@ -71,7 +70,6 @@ import { RouteDirectoryPanel } from "@/components/routes/RouteDirectoryPanel";
 import { CorridorDetailView } from "@/components/routes/CorridorDetailView";
 import { TransitDetourPlanner } from "@/components/routes/TransitDetourPlanner";
 import { BusLiveDetailSheet } from "@/components/routes/BusLiveDetailSheet";
-import { IncidentBanner } from "@/components/feed/IncidentBanner";
 import { SocialFeedView } from "@/components/feed/SocialFeedView";
 import { CreateThreadModal } from "@/components/modals/CreateThreadModal";
 
@@ -224,11 +222,6 @@ function TjPulseWorkspace() {
   const liveThreads = useMemo(
     () => threads.filter((t) => !t.archived),
     [threads]
-  );
-
-  const escalatedIncidents = useMemo(
-    () => getEscalatedIncidents(liveThreads),
-    [liveThreads]
   );
 
   const activeItinerary = useMemo(() => {
@@ -753,14 +746,6 @@ function TjPulseWorkspace() {
                 Mau pergi ke mana hari ini?
               </h1>
             </div>
-          )}
-
-          {escalatedIncidents.length > 0 && (
-            <IncidentBanner
-              incidents={escalatedIncidents}
-              onViewOnMap={handleViewOnMap}
-              onOpenDetour={handleOpenDetourForIncident}
-            />
           )}
 
           {/* Clean TIJE Search Bar */}
