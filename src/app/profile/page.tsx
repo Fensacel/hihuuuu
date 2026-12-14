@@ -65,6 +65,7 @@ import { useAuth } from "@/lib/authContext";
 import { RoleGuard } from "@/components/auth/RoleGuard";
 import { TjPulseLogo } from "@/components/navigation/TjPulseLogo";
 import { CreateThreadModal } from "@/components/modals/CreateThreadModal";
+import { PwaInstallCard } from "@/components/pwa/PwaInstallPrompt";
 
 const HISTORY_FILTERS: Array<{ id: "all" | ThreadCategory; label: string }> = [
   { id: "all", label: "Semua" },
@@ -582,6 +583,9 @@ function UserProfileContent() {
             </div>
           </div>
         </section>
+
+        {/* PWA Install Card */}
+        <PwaInstallCard />
 
         {/* Notification Preferences & Watched Corridors */}
         <section
