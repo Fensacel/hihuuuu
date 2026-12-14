@@ -1,5 +1,5 @@
-/* tije · TJ PULSE 3D Service Worker (PWA) */
-const CACHE_VERSION = "tije-pwa-v1";
+/* tije · TJ PULSE 3D Service Worker (PWA v2 — Safe for Firebase Auth & OAuth) */
+const CACHE_VERSION = "tije-pwa-v2";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -11,18 +11,6 @@ const PRECACHE_URLS = [
   "/icons/icon-maskable-512.png",
   "/icons/apple-touch-icon.png",
   "/maplibre-gl-worker.mjs",
-];
-
-// Never intercept Firebase Auth, Firestore realtime channels, Google OAuth, or Next.js dev HMR
-const BYPASS_HOSTS = [
-  "firestore.googleapis.com",
-  "identitytoolkit.googleapis.com",
-  "securetoken.googleapis.com",
-  "accounts.google.com",
-  "apis.google.com",
-  "firebase.googleapis.com",
-  "firebaseinstallations.googleapis.com",
-  "www.googleapis.com",
 ];
 
 self.addEventListener("install", (event) => {
@@ -54,17 +42,27 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
 
   const url = new URL(request.url);
-  if (url.protocol !== "http:" && url.protocol !== "https:") return;
-  if (BYPASS_HOSTS.some((h) => url.hostname.endsWith(h))) return;
-  if (url.pathname.startsWith("/_next/webpack-hmr")) return;
-  if (url.pathname.startsWith("/__/auth")) return;
 
-  // 1. Page navigations -> Network-First with Offline Fallback
+  // CRITICAL: NEVER intercept any cross-origin request (Firebase Auth, firebaseapp.com,
+  // Google OAuth, Firestore, MapLibre tiles, Google Fonts, etc.)
+  if (url.origin !== self.location.origin) return;
+
+  // Never intercept Firebase auth helper paths, API routes, or Next.js HMR
+  if (
+    url.pathname.startsWith("/__/auth") ||
+    url.pathname.startsWith("/__/firebase") ||
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/_next/webpack-hmr")
+  ) {
+    return;
+  }
+
+  // 1. Page navigations -> Network-First with Offline Fallback (skip /login auth redirects)
   if (request.mode === "navigate") {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response && response.ok && url.origin === self.location.origin) {
+          if (response && response.ok && url.pathname !== "/login") {
             const copy = response.clone();
             caches.open(RUNTIME_CACHE).then((cache) => cache.put(request, copy));
           }
@@ -81,14 +79,12 @@ self.addEventListener("fetch", (event) => {
   }
 
   // 2. Heavy GTFS data, icons, MapLibre worker & immutable Next static bundles -> Stale-While-Revalidate
-  const isSameOrigin = url.origin === self.location.origin;
   const isCacheableStatic =
-    isSameOrigin &&
-    (url.pathname.startsWith("/_next/static/") ||
-      url.pathname.startsWith("/icons/") ||
-      url.pathname === "/data/gtfs-corridors.json" ||
-      url.pathname === "/maplibre-gl-worker.mjs" ||
-      url.pathname === "/manifest.webmanifest");
+    url.pathname.startsWith("/_next/static/") ||
+    url.pathname.startsWith("/icons/") ||
+    url.pathname === "/data/gtfs-corridors.json" ||
+    url.pathname === "/maplibre-gl-worker.mjs" ||
+    url.pathname === "/manifest.webmanifest";
 
   if (isCacheableStatic) {
     event.respondWith(
