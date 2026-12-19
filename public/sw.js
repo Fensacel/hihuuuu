@@ -86,10 +86,9 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 2. Heavy GTFS data, icons, pixel sprites, MapLibre worker & manifest -> Stale-While-Revalidate
+  // 2. Heavy GTFS data, icons, MapLibre worker & manifest -> Stale-While-Revalidate
   const isCacheableStatic =
     url.pathname.startsWith("/icons/") ||
-    url.pathname.startsWith("/sprites/") ||
     url.pathname === "/data/gtfs-corridors.json" ||
     url.pathname === "/maplibre-gl-worker.mjs" ||
     url.pathname === "/manifest.webmanifest";

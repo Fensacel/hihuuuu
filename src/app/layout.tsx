@@ -2,8 +2,6 @@ import type { Metadata, Viewport } from "next";
 import {
   Plus_Jakarta_Sans,
   JetBrains_Mono,
-  Silkscreen,
-  VT323,
 } from "next/font/google";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./globals.css";
@@ -22,20 +20,6 @@ const jetbrainsMono = JetBrains_Mono({
   variable: "--font-mono",
   display: "swap",
   weight: ["400", "500", "600", "700"],
-});
-
-const silkscreen = Silkscreen({
-  subsets: ["latin"],
-  variable: "--font-pixel-title",
-  display: "swap",
-  weight: ["400", "700"],
-});
-
-const vt323 = VT323({
-  subsets: ["latin"],
-  variable: "--font-pixel-body",
-  display: "swap",
-  weight: ["400"],
 });
 
 export const metadata: Metadata = {
@@ -86,7 +70,7 @@ export default function RootLayout({
     <html
       lang="id"
       suppressHydrationWarning
-      className={`${plusJakartaSans.variable} ${jetbrainsMono.variable} ${silkscreen.variable} ${vt323.variable}`}
+      className={`${plusJakartaSans.variable} ${jetbrainsMono.variable}`}
     >
       <body
         suppressHydrationWarning
