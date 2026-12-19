@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { Archive, Clock, Flame } from "lucide-react";
+import { AlertTriangle, Archive, Clock, Flame } from "lucide-react";
 import type {
   HubId,
   LngLat,
@@ -10,7 +10,7 @@ import type {
   ThreadCategory,
   TjCorridor,
 } from "@/types/tj";
-import { computeHypeScore } from "@/lib/hypeEngine";
+import { computeHypeScore, isThreadDanger } from "@/lib/hypeEngine";
 import { isThreadCompleted } from "@/lib/threadStore";
 import { InlineComposer } from "@/components/feed/InlineComposer";
 import { ThreadCard } from "@/components/feed/ThreadCard";
@@ -18,6 +18,7 @@ import { ThreadCard } from "@/components/feed/ThreadCard";
 const CATEGORY_FILTERS: Array<{ id: "all" | ThreadCategory; label: string }> = [
   { id: "all", label: "Semua" },
   { id: "incident", label: "Kendala" },
+  { id: "lost_found", label: "Lost & Found" },
   { id: "critique", label: "Kritik" },
   { id: "suggestion", label: "Saran" },
   { id: "appreciation", label: "Kesan" },
@@ -91,12 +92,23 @@ export function SocialFeedView({
     });
 
     return [...filtered].sort((a, b) => {
+      // Always prioritize active DANGER (demo / kerusuhan) alerts at the top of active feed
+      if (feedScope === "active") {
+        const aDanger = isThreadDanger(a) ? 1 : 0;
+        const bDanger = isThreadDanger(b) ? 1 : 0;
+        if (aDanger !== bDanger) return bDanger - aDanger;
+      }
       if (sortMode === "hype") {
         return computeHypeScore(b) - computeHypeScore(a);
       }
       return a.minutesAgo - b.minutesAgo;
     });
   }, [threads, searchQuery, categoryFilter, sortMode, feedScope]);
+
+  const activeDangerThreads = useMemo(
+    () => threads.filter((t) => isThreadDanger(t)),
+    [threads]
+  );
 
   return (
     <div className="space-y-3 pb-6">
@@ -110,6 +122,31 @@ export function SocialFeedView({
           </p>
         </div>
       </div>
+
+      {activeDangerThreads.length > 0 && (
+        <div className="rounded-2xl bg-[#FEF2F2] border-2 border-[#DC2626] p-3 space-y-2 shadow-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#B91C1C]">
+              <AlertTriangle className="w-4 h-4 text-[#DC2626] fill-[#FACC15] shrink-0" />
+              <span>
+                PERINGATAN DANGER AKTIF ({activeDangerThreads.length})
+              </span>
+            </span>
+            <span className="font-mono text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#DC2626] text-white">
+              DEMO / KERUSUHAN
+            </span>
+          </div>
+          <p className="text-[11px] text-red-800 leading-snug">
+            Koridor{" "}
+            <strong className="font-mono">
+              {Array.from(
+                new Set(activeDangerThreads.map((t) => `K${t.corridorCode}`))
+              ).join(", ")}
+            </strong>{" "}
+            dilaporkan mengalami aksi massa/kerusuhan. Gunakan TJari Rute untuk memutar menjauhi area terdampak.
+          </p>
+        </div>
+      )}
 
       <InlineComposer
         corridors={corridors}

@@ -17,6 +17,7 @@ import type {
 } from "@/types/tj";
 import { FLEET_CODES_BY_CORRIDOR } from "@/data/mockTjData";
 import { OPERATIONAL_STATUS_META } from "@/lib/crewStatusStore";
+import { isThreadDanger } from "@/lib/hypeEngine";
 import {
   buildCumulativeDistances,
   ensureOppositeDirections,
@@ -135,6 +136,32 @@ function createBusMarkerElement(
 function createIncidentMarkerElement(thread: SocialThread): HTMLButtonElement {
   const el = document.createElement("button");
   el.type = "button";
+  const danger = isThreadDanger(thread);
+
+  if (danger) {
+    el.className =
+      "group relative flex flex-col items-center cursor-pointer select-none hover:scale-105 transition";
+    el.style.zIndex = "40";
+
+    const stopShort = (thread.stopName ?? "Demo / Kerusuhan").toUpperCase();
+    el.innerHTML = `
+      <div class="relative flex items-center justify-center">
+        <span class="animate-ping absolute inline-flex h-11 w-11 rounded-full bg-red-600/45"></span>
+        <span class="relative inline-flex items-center justify-center w-9 h-9 rounded-full bg-red-600/15 border border-red-500/60 shadow-[0_6px_22px_rgba(220,38,38,0.48)]">
+          <svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <path d="M14 2.5L26 23.5H2L14 2.5Z" fill="#FACC15" stroke="#DC2626" stroke-width="2.4" stroke-linejoin="round"/>
+            <path d="M14 10V16.2" stroke="#18181B" stroke-width="2.6" stroke-linecap="round"/>
+            <circle cx="14" cy="20" r="1.5" fill="#18181B"/>
+          </svg>
+        </span>
+      </div>
+      <div class="mt-0.5 flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#DC2626] text-white border border-white/90 shadow-[0_6px_18px_rgba(220,38,38,0.5)]">
+        <span class="font-mono text-[9px] font-extrabold tracking-wide whitespace-nowrap">DANGER · K${thread.corridorCode} · ${stopShort}</span>
+      </div>
+    `;
+    return el;
+  }
+
   el.className =
     "group relative flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0E3C8C] text-white border border-white/60 shadow-[0_6px_20px_rgba(14,60,140,0.35)] cursor-pointer select-none hover:scale-105 transition";
   el.style.zIndex = "30";

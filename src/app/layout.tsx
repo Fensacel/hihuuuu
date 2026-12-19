@@ -1,5 +1,10 @@
 import type { Metadata, Viewport } from "next";
-import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
+import {
+  Plus_Jakarta_Sans,
+  JetBrains_Mono,
+  Silkscreen,
+  VT323,
+} from "next/font/google";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "./globals.css";
 import { AuthProvider } from "@/lib/authContext";
@@ -17,6 +22,20 @@ const jetbrainsMono = JetBrains_Mono({
   variable: "--font-mono",
   display: "swap",
   weight: ["400", "500", "600", "700"],
+});
+
+const silkscreen = Silkscreen({
+  subsets: ["latin"],
+  variable: "--font-pixel-title",
+  display: "swap",
+  weight: ["400", "700"],
+});
+
+const vt323 = VT323({
+  subsets: ["latin"],
+  variable: "--font-pixel-body",
+  display: "swap",
+  weight: ["400"],
 });
 
 export const metadata: Metadata = {
@@ -66,9 +85,13 @@ export default function RootLayout({
   return (
     <html
       lang="id"
-      className={`${plusJakartaSans.variable} ${jetbrainsMono.variable}`}
+      suppressHydrationWarning
+      className={`${plusJakartaSans.variable} ${jetbrainsMono.variable} ${silkscreen.variable} ${vt323.variable}`}
     >
-      <body className="font-sans antialiased bg-[#F3F6FB] text-slate-900 overflow-hidden selection:bg-[#0E3C8C] selection:text-white">
+      <body
+        suppressHydrationWarning
+        className="font-sans antialiased bg-[#F3F6FB] text-slate-900 overflow-hidden selection:bg-[#0E3C8C] selection:text-white"
+      >
         <AuthProvider>
           {children}
           <PwaInstallPrompt />

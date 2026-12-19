@@ -187,14 +187,19 @@ export function matchesUserNotificationPrefs(
     return true;
   }
 
-  // Broadcast notifications ("ALL") filtered by watched corridors & category prefs
+  // Broadcast notifications ("ALL") — DANGER alerts always surface when notifications are enabled
   if (notif.targetUid === "ALL") {
+    if (notif.type === "danger_alert") {
+      return prefs.hypeAlerts;
+    }
     const watchesCorridor =
       prefs.watchedCorridors.length === 0 ||
       prefs.watchedCorridors.includes(notif.corridorCode);
     if (!watchesCorridor) return false;
     if (
-      (notif.type === "hype_incident" || notif.type === "incident_resolved") &&
+      (notif.type === "hype_incident" ||
+        notif.type === "incident_resolved" ||
+        notif.type === "lost_found_alert") &&
       !prefs.hypeAlerts
     ) {
       return false;
@@ -485,11 +490,12 @@ export function subscribeNotificationsRealtime(
       // ignore
     }
 
-    // 2. Personal notifications (targetUid == uid)
+    // 2. Personal notifications (targetUid == uid) — uses deployed composite index
     try {
       const qPersonal = query(
         collection(db, NOTIFICATIONS_COLLECTION),
         where("targetUid", "==", uid),
+        orderBy("createdAtMs", "desc"),
         limit(30)
       );
       unsubs.push(
@@ -502,7 +508,26 @@ export function subscribeNotificationsRealtime(
             });
             emitMerged();
           },
-          () => undefined
+          () => {
+            const qFallback = query(
+              collection(db, NOTIFICATIONS_COLLECTION),
+              where("targetUid", "==", uid),
+              limit(30)
+            );
+            unsubs.push(
+              onSnapshot(
+                qFallback,
+                (snap) => {
+                  snap.forEach((d) => {
+                    const data = d.data() as AppNotification;
+                    if (data?.id) cloudMap.set(data.id, data);
+                  });
+                  emitMerged();
+                },
+                () => undefined
+              )
+            );
+          }
         )
       );
     } catch {

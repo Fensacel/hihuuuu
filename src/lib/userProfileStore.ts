@@ -3,6 +3,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  onSnapshot,
   setDoc,
 } from "firebase/firestore";
 import type { SocialThread, UserProfile, UserRole } from "@/types/tj";
@@ -202,6 +203,69 @@ export async function listAllProfilesFromFirestore(): Promise<UserProfile[]> {
     console.warn("[TJ Pulse Firestore] listAllProfiles failed:", err);
     return [];
   }
+}
+
+/**
+ * Real-time listener for a single user's profile (`profiles/{uid}`).
+ * Syncs role changes by Admin and profile/notification edits across all devices instantly.
+ */
+export function subscribeUserProfileRealtime(
+  uid: string,
+  onUpdate: (profile: UserProfile) => void
+): () => void {
+  const db = getFirebaseDb();
+  if (!db || !uid) return () => {};
+  return onSnapshot(
+    doc(db, PROFILES_COLLECTION, uid),
+    (snap) => {
+      if (!snap.exists()) return;
+      const merged: UserProfile = {
+        ...DEFAULT_USER_PROFILE,
+        ...(snap.data() as Partial<UserProfile>),
+        uid: snap.id,
+      };
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(getStorageKey(uid), JSON.stringify(merged));
+        } catch {
+          // ignore
+        }
+      }
+      onUpdate(merged);
+    },
+    (err) => {
+      console.warn("[TJ Pulse Firestore] profile listener warning:", err);
+    }
+  );
+}
+
+/**
+ * Real-time listener for all registered profiles (Admin Command Center).
+ */
+export function subscribeAllProfilesRealtime(
+  onUpdate: (profiles: UserProfile[]) => void,
+  onError?: () => void
+): () => void {
+  const db = getFirebaseDb();
+  if (!db) {
+    onError?.();
+    return () => {};
+  }
+  return onSnapshot(
+    collection(db, PROFILES_COLLECTION),
+    (snap) => {
+      const list: UserProfile[] = snap.docs.map((d) => ({
+        ...DEFAULT_USER_PROFILE,
+        ...(d.data() as Partial<UserProfile>),
+        uid: d.id,
+      }));
+      onUpdate(list);
+    },
+    (err) => {
+      console.warn("[TJ Pulse Firestore] all profiles listener warning:", err);
+      onError?.();
+    }
+  );
 }
 
 export async function adminUpdateUserRoleInFirestore(

@@ -13,6 +13,7 @@ import {
   Check,
   CheckCircle2,
   Flame,
+  Gamepad2,
   LogOut,
   MessageCircle,
   PenLine,
@@ -37,6 +38,7 @@ import { INITIAL_THREADS, TJ_CORRIDORS, TJ_HUBS } from "@/data/mockTjData";
 import {
   computeHypeScore,
   formatMinutesAgo,
+  isDangerText,
   isThreadHype,
   resolveFollowUpStatus,
 } from "@/lib/hypeEngine";
@@ -70,6 +72,7 @@ import { PwaInstallCard } from "@/components/pwa/PwaInstallPrompt";
 const HISTORY_FILTERS: Array<{ id: "all" | ThreadCategory; label: string }> = [
   { id: "all", label: "Semua" },
   { id: "incident", label: "Kendala" },
+  { id: "lost_found", label: "Lost & Found" },
   { id: "critique", label: "Kritik" },
   { id: "suggestion", label: "Saran" },
   { id: "appreciation", label: "Kesan" },
@@ -328,6 +331,18 @@ function UserProfileContent() {
       stillHappeningCount: draft.category === "incident" ? 1 : 0,
       clearedCount: 0,
       status: draft.category === "incident" ? "active" : undefined,
+      severity:
+        draft.category === "incident"
+          ? draft.severity === "danger" ||
+            isDangerText(`${draft.title} ${draft.content}`)
+            ? "danger"
+            : "normal"
+          : undefined,
+      lostFoundType:
+        draft.category === "lost_found"
+          ? draft.lostFoundType ?? "lost"
+          : undefined,
+      imageUrl: draft.imageUrl,
       followUpStatus:
         draft.category !== "incident" ? "Menunggu Respons" : undefined,
       comments: [],
@@ -582,6 +597,35 @@ function UserProfileContent() {
               </div>
             </div>
           </div>
+        </section>
+
+        {/* Mode Game: TJ WEAVE 3D Card */}
+        <section className="rounded-3xl bg-gradient-to-r from-[#0E3C8C] to-[#1954B8] text-white p-5 shadow-md flex items-center justify-between gap-4 flex-wrap">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-[#F58220] text-white flex items-center justify-center shrink-0 shadow-sm">
+              <Gamepad2 className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm font-extrabold tracking-tight">
+                  Mode Game: TJ WEAVE 3D
+                </h2>
+                <span className="font-mono text-[9px] font-extrabold px-2 py-0.5 rounded-full bg-[#FACC15] text-slate-950">
+                  3D DIE-CAST · 5 LAJUR
+                </span>
+              </div>
+              <p className="text-xs text-blue-100 mt-0.5">
+                Kemudikan Bus TransJakarta 3D di 5 lajur Jakarta, kejar Near-Miss Combo &amp; Boost menuju Gerbang Halte Kota!
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/game"
+            className="px-4 py-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition shrink-0"
+          >
+            <Gamepad2 className="w-4 h-4" />
+            <span>Main Sekarang</span>
+          </Link>
         </section>
 
         {/* PWA Install Card */}
@@ -1002,6 +1046,15 @@ function UserProfileContent() {
                       <p className="text-xs text-slate-600 leading-relaxed mt-1">
                         {thread.content}
                       </p>
+                      {thread.imageUrl && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={thread.imageUrl}
+                          alt={thread.title}
+                          loading="lazy"
+                          className="mt-2.5 w-full max-h-52 rounded-2xl object-cover border border-slate-200"
+                        />
+                      )}
                     </div>
 
                     <div className="pt-2 border-t border-slate-200/80 flex items-center justify-between gap-2 flex-wrap">

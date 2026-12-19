@@ -1,9 +1,26 @@
 "use client";
 
-import React, { useState } from "react";
-import { PenLine, Send, SlidersHorizontal } from "lucide-react";
-import type { NewThreadDraft, ThreadCategory, TjCorridor } from "@/types/tj";
+import React, { useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ImagePlus,
+  Loader2,
+  PackageSearch,
+  PenLine,
+  Send,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
+import type {
+  IncidentSeverity,
+  LostFoundType,
+  NewThreadDraft,
+  ThreadCategory,
+  TjCorridor,
+} from "@/types/tj";
 import { TJ_CORRIDORS } from "@/data/mockTjData";
+import { isDangerText } from "@/lib/hypeEngine";
+import { compressImageFileForThread } from "@/lib/imageUpload";
 
 interface InlineComposerProps {
   corridors?: TjCorridor[];
@@ -13,6 +30,7 @@ interface InlineComposerProps {
 
 const CATEGORIES: Array<{ id: ThreadCategory; label: string }> = [
   { id: "incident", label: "Kendala" },
+  { id: "lost_found", label: "Lost & Found" },
   { id: "critique", label: "Kritik" },
   { id: "suggestion", label: "Saran" },
   { id: "appreciation", label: "Kesan" },
@@ -25,8 +43,30 @@ export function InlineComposer({
 }: InlineComposerProps) {
   const [expanded, setExpanded] = useState(false);
   const [category, setCategory] = useState<ThreadCategory>("incident");
+  const [severity, setSeverity] = useState<IncidentSeverity>("normal");
+  const [lostFoundType, setLostFoundType] = useState<LostFoundType>("lost");
   const [corridorCode, setCorridorCode] = useState("1");
   const [content, setContent] = useState("");
+  const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPhotoError(null);
+    setUploadingPhoto(true);
+    try {
+      const res = await compressImageFileForThread(file);
+      setImageUrl(res.dataUrl);
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : "Gagal memuat foto.");
+    } finally {
+      setUploadingPhoto(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -34,13 +74,29 @@ export function InlineComposer({
     if (!trimmed) return;
     const title =
       trimmed.length > 64 ? `${trimmed.slice(0, 61).trim()}...` : trimmed;
+    const resolvedSeverity: IncidentSeverity | undefined =
+      category === "incident"
+        ? severity === "danger" || isDangerText(trimmed)
+          ? "danger"
+          : "normal"
+        : undefined;
+    const firstStop = corridors.find((c) => c.code === corridorCode)?.stops?.[0];
     onSubmitDraft({
       category,
+      severity: resolvedSeverity,
+      lostFoundType: category === "lost_found" ? lostFoundType : undefined,
+      imageUrl,
       corridorCode,
+      hubId: firstStop?.hubId,
+      stopName: firstStop?.name,
+      coordinate: firstStop?.coordinate,
       title,
       content: trimmed,
     });
     setContent("");
+    setSeverity("normal");
+    setImageUrl(undefined);
+    setPhotoError(null);
     setExpanded(false);
   };
 
@@ -107,23 +163,125 @@ export function InlineComposer({
         </select>
       </div>
 
+      {category === "incident" && (
+        <button
+          type="button"
+          onClick={() =>
+            setSeverity((prev) => (prev === "danger" ? "normal" : "danger"))
+          }
+          className={`w-full rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold border flex items-center justify-between gap-2 transition ${
+            severity === "danger"
+              ? "bg-[#FEF2F2] border-[#DC2626] text-[#B91C1C]"
+              : "bg-[#F8FAFC] border-slate-200 text-slate-600 hover:border-red-300"
+          }`}
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 text-[#DC2626] fill-[#FACC15]" />
+            <span>Tandai DANGER (Demo / Kerusuhan / Blokade)</span>
+          </span>
+          <span className="font-mono text-[10px]">
+            {severity === "danger" ? "AKTIF" : "OFF"}
+          </span>
+        </button>
+      )}
+
+      {category === "lost_found" && (
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => setLostFoundType("lost")}
+            className={`rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold border inline-flex items-center justify-center gap-1 transition ${
+              lostFoundType === "lost"
+                ? "bg-[#FFF7ED] border-[#F58220] text-[#C2410C]"
+                : "bg-[#F8FAFC] border-slate-200 text-slate-600"
+            }`}
+          >
+            <PackageSearch className="w-3.5 h-3.5" />
+            <span>Barang Hilang</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLostFoundType("found")}
+            className={`rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold border inline-flex items-center justify-center gap-1 transition ${
+              lostFoundType === "found"
+                ? "bg-[#ECFDF5] border-[#1BAC47] text-[#047857]"
+                : "bg-[#F8FAFC] border-slate-200 text-slate-600"
+            }`}
+          >
+            <PackageSearch className="w-3.5 h-3.5" />
+            <span>Barang Ditemukan</span>
+          </button>
+        </div>
+      )}
+
       <textarea
         rows={2}
         value={content}
         onChange={(e) => setContent(e.target.value)}
-        placeholder="Laporkan kondisi halte, kepadatan lajur BRT, atau kode lambung bus..."
+        placeholder={
+          category === "lost_found"
+            ? "Jelaskan barang hilang/temuan, lokasi halte/bus, dan jam kejadian..."
+            : "Laporkan kondisi halte, kepadatan lajur BRT, atau kode lambung bus..."
+        }
         className="w-full rounded-xl bg-[#F3F6FB] border border-slate-200 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0E3C8C] resize-none"
       />
 
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={(e) => void handlePhotoChange(e)}
+        className="hidden"
+      />
+
+      {imageUrl && (
+        <div className="relative rounded-xl overflow-hidden border border-slate-200">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={imageUrl}
+            alt="Lampiran foto"
+            className="w-full max-h-36 object-cover"
+          />
+          <button
+            type="button"
+            onClick={() => setImageUrl(undefined)}
+            aria-label="Hapus foto"
+            className="absolute top-1.5 right-1.5 h-6 w-6 rounded-full bg-black/70 text-white flex items-center justify-center"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
+      {photoError && (
+        <p className="text-[10px] font-semibold text-red-600">{photoError}</p>
+      )}
+
       <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={onOpenFullModal}
-          className="text-[11px] font-bold text-[#0E3C8C] hover:underline flex items-center gap-1"
-        >
-          <SlidersHorizontal className="w-3 h-3" />
-          Pilih Halte / Bus
-        </button>
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            disabled={uploadingPhoto}
+            onClick={() => fileInputRef.current?.click()}
+            className="text-[11px] font-bold text-[#0E3C8C] hover:underline flex items-center gap-1 disabled:opacity-50"
+          >
+            {uploadingPhoto ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <ImagePlus className="w-3.5 h-3.5 text-[#F58220]" />
+            )}
+            <span>{imageUrl ? "Ganti Foto" : "Foto"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenFullModal}
+            className="text-[11px] font-bold text-[#0E3C8C] hover:underline flex items-center gap-1"
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+            Halte / Bus
+          </button>
+        </div>
 
         <div className="flex items-center gap-1.5">
           <button

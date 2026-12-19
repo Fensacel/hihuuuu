@@ -15,8 +15,42 @@ import {
 } from "@/lib/firebaseClient";
 
 const THREADS_STATE_KEY = "tj_pulse_threads_state_v1";
+const LOCAL_VOTE_FLAGS_KEY = "tj_pulse_local_vote_flags_v1";
 export const THREADS_UPDATED_EVENT = "tj-pulse-threads-updated";
 const THREADS_COLLECTION = "threads";
+
+interface LocalVoteFlags {
+  userEchoed?: boolean;
+  userUpvoted?: boolean;
+  userVotedStill?: boolean;
+  userVotedCleared?: boolean;
+}
+
+function loadLocalVoteFlags(): Record<string, LocalVoteFlags> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(LOCAL_VOTE_FLAGS_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, LocalVoteFlags>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalVoteFlag(thread: SocialThread): void {
+  if (typeof window === "undefined") return;
+  try {
+    const map = loadLocalVoteFlags();
+    map[thread.id] = {
+      userEchoed: Boolean(thread.userEchoed),
+      userUpvoted: Boolean(thread.userUpvoted),
+      userVotedStill: Boolean(thread.userVotedStill),
+      userVotedCleared: Boolean(thread.userVotedCleared),
+    };
+    window.localStorage.setItem(LOCAL_VOTE_FLAGS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
 
 let hasAttemptedCloudSeed = false;
 
@@ -54,12 +88,25 @@ export function saveAllThreads(threads: SocialThread[]): void {
 export async function syncThreadToFirestore(
   thread: SocialThread
 ): Promise<void> {
+  saveLocalVoteFlag(thread);
   const db = getFirebaseDb();
   if (!db) return;
   try {
     await ensureAnonymousAuth();
+    // Keep per-user button highlight flags local so User A's clicks don't highlight User B's UI
+    const {
+      userEchoed: _ue,
+      userUpvoted: _uu,
+      userVotedStill: _uvs,
+      userVotedCleared: _uvc,
+      ...sharedThread
+    } = thread;
+    void _ue;
+    void _uu;
+    void _uvs;
+    void _uvc;
     const payload = stripUndefined({
-      ...thread,
+      ...sharedThread,
       updatedAtMs: Date.now(),
     });
     await setDoc(doc(db, THREADS_COLLECTION, thread.id), payload, {
@@ -117,9 +164,18 @@ export function subscribeThreadsRealtime(
         return;
       }
 
-      const cloudThreads: SocialThread[] = snapshot.docs.map(
-        (d) => d.data() as SocialThread
-      );
+      const localFlags = loadLocalVoteFlags();
+      const cloudThreads: SocialThread[] = snapshot.docs.map((d) => {
+        const data = d.data() as SocialThread;
+        const flags = localFlags[data.id];
+        return {
+          ...data,
+          userEchoed: flags?.userEchoed ?? false,
+          userUpvoted: flags?.userUpvoted ?? false,
+          userVotedStill: flags?.userVotedStill ?? false,
+          userVotedCleared: flags?.userVotedCleared ?? false,
+        };
+      });
       cloudThreads.sort((a, b) => a.minutesAgo - b.minutesAgo);
       saveAllThreads(cloudThreads);
       onThreads(cloudThreads);
@@ -165,6 +221,21 @@ export function adminSetIncidentResolved(
             t.clearedCount + 1
           ),
         };
+    return updatedItem;
+  });
+  if (updatedItem) void syncThreadToFirestore(updatedItem);
+  return next;
+}
+
+export function adminSetIncidentSeverity(
+  threads: SocialThread[],
+  threadId: string,
+  severity: "normal" | "danger"
+): SocialThread[] {
+  let updatedItem: SocialThread | null = null;
+  const next = threads.map((t) => {
+    if (t.id !== threadId || t.category !== "incident") return t;
+    updatedItem = { ...t, severity };
     return updatedItem;
   });
   if (updatedItem) void syncThreadToFirestore(updatedItem);

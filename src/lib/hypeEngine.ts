@@ -5,6 +5,31 @@ import type {
   TjCorridor,
 } from "@/types/tj";
 
+export const DANGER_KEYWORDS_REGEX =
+  /\b(demo|demonstrasi|unjuk\s*rasa|aksi\s*massa|kerusuhan|rusuh|ricuh|bentrok|bentrokan|blokade|gas\s*air\s*mata|anarkis|chaos|tawuran|darurat|danger)\b/i;
+
+export function isDangerText(text: string): boolean {
+  return DANGER_KEYWORDS_REGEX.test(text);
+}
+
+/**
+ * Returns true if the thread is flagged or auto-detected as a DANGER event
+ * (Demo / Unjuk Rasa / Kerusuhan / Blokade) regardless of resolved status.
+ */
+export function isThreadDangerTag(thread: SocialThread): boolean {
+  if (thread.category !== "incident") return false;
+  if (thread.severity === "danger") return true;
+  return isDangerText(`${thread.title} ${thread.content}`);
+}
+
+/**
+ * Returns true only for currently ACTIVE (unresolved & non-archived) DANGER events.
+ */
+export function isThreadDanger(thread: SocialThread): boolean {
+  if (thread.archived || thread.status === "resolved") return false;
+  return isThreadDangerTag(thread);
+}
+
 /**
  * Deterministic Hype Score formula (zero Date.now() / Math.random() for SSR safety):
  * ((echoCount * 3) + (stillHappeningCount * 2.5) + (comments.length * 2) + upvotesCount)

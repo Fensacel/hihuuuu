@@ -36,16 +36,31 @@ export function RoleGuard({ allowedRoles, children }: RoleGuardProps) {
 
   if (loading || !firebaseUser || !profile) {
     return (
-      <main className="h-[100dvh] w-full flex flex-col items-center justify-center bg-[#F3F6FB] text-[#0E3C8C] px-6">
-        <div className="flex flex-col items-center gap-3">
+      <main
+        suppressHydrationWarning
+        className="h-[100dvh] w-full flex flex-col items-center justify-center bg-[#F3F6FB] text-[#0E3C8C] px-6"
+      >
+        <section
+          suppressHydrationWarning
+          className="flex flex-col items-center gap-3"
+        >
           <TjPulseLogo size={54} />
-          <div className="text-sm font-extrabold tracking-tight text-[#0E3C8C]">
+          <p
+            suppressHydrationWarning
+            className="text-sm font-extrabold tracking-tight text-[#0E3C8C]"
+          >
             Memuat sesi Tije...
-          </div>
-          <div className="w-32 h-1.5 rounded-full bg-blue-100 overflow-hidden">
-            <div className="h-full w-1/2 bg-[#0E3C8C] rounded-full animate-pulse" />
-          </div>
-        </div>
+          </p>
+          <span
+            suppressHydrationWarning
+            className="block w-32 h-1.5 rounded-full bg-blue-100 overflow-hidden"
+          >
+            <span
+              suppressHydrationWarning
+              className="block h-full w-1/2 bg-[#0E3C8C] rounded-full animate-pulse"
+            />
+          </span>
+        </section>
       </main>
     );
   }

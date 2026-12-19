@@ -1,15 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import {
-  AlertTriangle,
-  ArrowRight,
-  Bus,
-  ChevronRight,
-  Clock,
-  GitBranch,
-  MapPin,
-} from "lucide-react";
+import { Bus, ChevronRight, Clock, MapPin } from "lucide-react";
 import type {
   CorridorStatus,
   ServiceType,
@@ -35,8 +27,8 @@ interface RouteDirectoryPanelProps {
   onChangeServiceFilter: (filter: "Semua" | ServiceType) => void;
   selectedCorridorCode: string | null;
   onSelectCorridor: (code: string) => void;
-  onOpenDetourPlanner: () => void;
-  onJumpToFeedIncidents: () => void;
+  onOpenDetourPlanner?: () => void;
+  onJumpToFeedIncidents?: () => void;
 }
 
 function StatusBadge({ status }: { status: CorridorStatus }) {
@@ -75,17 +67,8 @@ export function RouteDirectoryPanel({
   onChangeServiceFilter,
   selectedCorridorCode,
   onSelectCorridor,
-  onOpenDetourPlanner,
-  onJumpToFeedIncidents,
 }: RouteDirectoryPanelProps) {
   const [showAllRows, setShowAllRows] = useState(false);
-
-  const activeIncidentCount = useMemo(
-    () =>
-      threads.filter((t) => t.category === "incident" && t.status === "active")
-        .length,
-    [threads]
-  );
 
   const filteredCorridors = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -106,77 +89,7 @@ export function RouteDirectoryPanel({
   }, [corridors, searchQuery, serviceFilter]);
 
   return (
-    <div className="space-y-3.5 pb-6">
-      {/* 3-Column TIJE Quick Action Bento */}
-      <div className="grid grid-cols-3 gap-2">
-        <div className="rounded-2xl bg-[#EEF4FF] border border-[#0E3C8C]/15 p-2.5 flex flex-col justify-between">
-          <div className="flex items-center justify-between text-[#0E3C8C]">
-            <Bus className="w-4 h-4" />
-            <span className="font-mono text-[9px] font-bold uppercase tracking-wider bg-white px-1.5 py-0.5 rounded-md">
-              GTFS
-            </span>
-          </div>
-          <div className="mt-2">
-            <div className="font-mono text-lg font-extrabold text-[#0E3C8C] leading-none">
-              {corridors.length}
-            </div>
-            <div className="text-[11px] text-slate-600 font-semibold mt-0.5">
-              Rute Tije
-            </div>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={onJumpToFeedIncidents}
-          className={`rounded-2xl p-2.5 flex flex-col justify-between text-left transition active:scale-[0.98] ${
-            activeIncidentCount > 0
-              ? "bg-[#F58220] text-white shadow-sm"
-              : "bg-white text-slate-900 border border-slate-200"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <AlertTriangle className="w-4 h-4" />
-            {activeIncidentCount > 0 && (
-              <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75" />
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-white" />
-              </span>
-            )}
-          </div>
-          <div className="mt-2">
-            <div className="font-mono text-lg font-extrabold leading-none">
-              {activeIncidentCount}
-            </div>
-            <div
-              className={`text-[11px] font-semibold mt-0.5 ${
-                activeIncidentCount > 0 ? "text-orange-50" : "text-slate-600"
-              }`}
-            >
-              Info Kendala
-            </div>
-          </div>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenDetourPlanner}
-          className="rounded-2xl bg-[#0E3C8C] text-white p-2.5 flex flex-col justify-between text-left hover:bg-[#0B2E6E] transition active:scale-[0.98] shadow-sm"
-        >
-          <div className="flex items-center justify-between text-blue-100">
-            <GitBranch className="w-4 h-4" />
-            <ArrowRight className="w-3.5 h-3.5" />
-          </div>
-          <div className="mt-2">
-            <div className="text-xs font-extrabold leading-tight">
-              TJari Rute
-            </div>
-            <div className="text-[10px] text-blue-200 mt-0.5">
-              Rute &amp; Transit
-            </div>
-          </div>
-        </button>
-      </div>
+    <div className="space-y-3 pb-6">
 
       {/* Horizontal Service Filter Strip */}
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">

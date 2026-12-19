@@ -1,5 +1,5 @@
-/* tije · TJ PULSE 3D Service Worker (PWA v2 — Safe for Firebase Auth & OAuth) */
-const CACHE_VERSION = "tije-pwa-v2";
+/* tije · TJ PULSE 3D Service Worker (PWA v3 — Safe for Next.js Turbopack HMR & Firebase Auth) */
+const CACHE_VERSION = "tije-pwa-v3";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -47,12 +47,20 @@ self.addEventListener("fetch", (event) => {
   // Google OAuth, Firestore, MapLibre tiles, Google Fonts, etc.)
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept Firebase auth helper paths, API routes, or Next.js HMR
+  // CRITICAL: NEVER cache Next.js dev chunks on localhost (prevents stale Turbopack HMR module factory errors!)
+  if (
+    url.hostname === "localhost" ||
+    url.hostname === "127.0.0.1" ||
+    url.pathname.startsWith("/_next/")
+  ) {
+    return;
+  }
+
+  // Never intercept Firebase auth helper paths or API routes
   if (
     url.pathname.startsWith("/__/auth") ||
     url.pathname.startsWith("/__/firebase") ||
-    url.pathname.startsWith("/api/") ||
-    url.pathname.startsWith("/_next/webpack-hmr")
+    url.pathname.startsWith("/api/")
   ) {
     return;
   }
@@ -78,10 +86,10 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 2. Heavy GTFS data, icons, MapLibre worker & immutable Next static bundles -> Stale-While-Revalidate
+  // 2. Heavy GTFS data, icons, pixel sprites, MapLibre worker & manifest -> Stale-While-Revalidate
   const isCacheableStatic =
-    url.pathname.startsWith("/_next/static/") ||
     url.pathname.startsWith("/icons/") ||
+    url.pathname.startsWith("/sprites/") ||
     url.pathname === "/data/gtfs-corridors.json" ||
     url.pathname === "/maplibre-gl-worker.mjs" ||
     url.pathname === "/manifest.webmanifest";

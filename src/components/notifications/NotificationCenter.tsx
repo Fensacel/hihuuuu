@@ -10,6 +10,7 @@ import {
   CheckCheck,
   CheckCircle2,
   MessageCircle,
+  PackageSearch,
   Radio,
   Repeat2,
   Settings,
@@ -52,6 +53,20 @@ interface NotificationCenterProps {
 
 function getNotifMeta(type: NotificationType) {
   switch (type) {
+    case "danger_alert":
+      return {
+        label: "DANGER · DARURAT",
+        badgeBg: "bg-[#DC2626] text-white",
+        icon: AlertTriangle,
+        iconBg: "bg-[#FEF2F2] text-[#DC2626]",
+      };
+    case "lost_found_alert":
+      return {
+        label: "Lost & Found",
+        badgeBg: "bg-[#F58220] text-white",
+        icon: PackageSearch,
+        iconBg: "bg-[#FFF7ED] text-[#C2410C]",
+      };
     case "hype_incident":
       return {
         label: "Kendala HYPE",
@@ -208,6 +223,8 @@ export function NotificationCenter({
     if (filter === "alerts") {
       return relevantNotifications.filter(
         (n) =>
+          n.type === "danger_alert" ||
+          n.type === "lost_found_alert" ||
           n.type === "hype_incident" ||
           n.type === "crew_alert" ||
           n.type === "incident_resolved"
@@ -274,7 +291,10 @@ export function NotificationCenter({
     setOpen(false);
     setToastNotif(null);
 
-    if (notif.type === "hype_incident" && notif.coordinate) {
+    if (
+      (notif.type === "danger_alert" || notif.type === "hype_incident") &&
+      notif.coordinate
+    ) {
       onOpenIncidentMap(notif.coordinate, notif.corridorCode);
       return;
     }
@@ -535,7 +555,8 @@ export function NotificationCenter({
                           {notif.body}
                         </p>
 
-                        {notif.type === "hype_incident" && (
+                        {(notif.type === "hype_incident" ||
+                          notif.type === "danger_alert") && (
                           <div className="pt-1 flex items-center gap-1.5">
                             <button
                               type="button"
@@ -549,9 +570,15 @@ export function NotificationCenter({
                                   notif.coordinate
                                 );
                               }}
-                              className="px-2.5 py-1 rounded-full bg-[#0E3C8C] hover:bg-[#0B2E6E] text-white text-[10px] font-bold transition"
+                              className={`px-2.5 py-1 rounded-full text-white text-[10px] font-bold transition ${
+                                notif.type === "danger_alert"
+                                  ? "bg-[#DC2626] hover:bg-[#B91C1C]"
+                                  : "bg-[#0E3C8C] hover:bg-[#0B2E6E]"
+                              }`}
                             >
-                              Cari Rute Memutar →
+                              {notif.type === "danger_alert"
+                                ? "Hindari Area DANGER →"
+                                : "Cari Rute Memutar →"}
                             </button>
                           </div>
                         )}
@@ -584,15 +611,37 @@ export function NotificationCenter({
                   handleClickNotification(toastNotif);
                 }
               }}
-              className="rounded-2xl bg-[#0E3C8C] text-white p-3.5 shadow-[0_14px_38px_rgba(14,60,140,0.35)] border border-white/20 flex items-start gap-3 cursor-pointer hover:bg-[#0B2E6E] transition"
+              className={`rounded-2xl text-white p-3.5 border border-white/20 flex items-start gap-3 cursor-pointer transition ${
+                toastNotif.type === "danger_alert"
+                  ? "bg-[#B91C1C] hover:bg-[#991B1B] shadow-[0_14px_38px_rgba(220,38,38,0.45)]"
+                  : "bg-[#0E3C8C] hover:bg-[#0B2E6E] shadow-[0_14px_38px_rgba(14,60,140,0.35)]"
+              }`}
             >
-              <div className="w-8 h-8 rounded-xl bg-[#F58220] text-white flex items-center justify-center shrink-0 mt-0.5">
-                <BellRing className="w-4 h-4" />
+              <div
+                className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+                  toastNotif.type === "danger_alert"
+                    ? "bg-[#FACC15] text-[#DC2626]"
+                    : "bg-[#F58220] text-white"
+                }`}
+              >
+                {toastNotif.type === "danger_alert" ? (
+                  <AlertTriangle className="w-4 h-4 fill-[#FACC15] text-[#DC2626]" />
+                ) : (
+                  <BellRing className="w-4 h-4" />
+                )}
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[10px] font-extrabold text-[#FFD19E] uppercase tracking-wider">
-                    NOTIFIKASI BARU · K{toastNotif.corridorCode}
+                  <span
+                    className={`font-mono text-[10px] font-extrabold uppercase tracking-wider ${
+                      toastNotif.type === "danger_alert"
+                        ? "text-[#FEF08A]"
+                        : "text-[#FFD19E]"
+                    }`}
+                  >
+                    {toastNotif.type === "danger_alert"
+                      ? `DANGER · DEMO / KERUSUHAN · K${toastNotif.corridorCode}`
+                      : `NOTIFIKASI BARU · K${toastNotif.corridorCode}`}
                   </span>
                   <button
                     type="button"

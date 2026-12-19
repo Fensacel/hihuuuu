@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>TJ PULSE: NIGHT DRIVER — POV Sopir Bus TransJakarta</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Silkscreen:wght@400;700&family=VT323&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles/game.css" />
+  </head>
+  <body>
+    <main class="stage-root">
+      <div class="letterbox-frame" id="letterboxFrame">
+        <!-- True Low-Res 480x270 (16:9) Pixel Art Canvas -->
+        <canvas
+          id="gameCanvas"
+          width="480"
+          height="270"
+          aria-label="TJ PULSE: NIGHT DRIVER — POV Sopir Bus TransJakarta"
+        ></canvas>
+
+        <!-- Minimal Retro Top HUD (Visible while Playing) -->
+        <header id="topHud" class="top-hud hidden" aria-live="polite">
+          <div class="hud-left">
+            <div class="hud-halte-row">
+              <span class="hud-badge-corridor" id="hudCorridorBadge">K1</span>
+              <span class="hud-next-halte" id="hudNextHalte">BLOK M · 600M</span>
+            </div>
+            <div class="hud-dist-track">
+              <div class="hud-dist-fill" id="hudDistFill"></div>
+            </div>
+          </div>
+
+          <div class="hud-center">
+            <div class="hud-timer-label">HEADWAY</div>
+            <div class="hud-timer-value" id="hudTimer">45.0s</div>
+          </div>
+
+          <div class="hud-right">
+            <div class="hud-score-wrap">
+              <div class="hud-score" id="hudScore">00000</div>
+              <div class="hud-sub-badges">
+                <span class="hud-combo" id="hudCombo">x1</span>
+                <span class="hud-busway-tag hidden" id="hudBuswayTag">BUSWAY x1.5</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              id="btnMute"
+              class="hud-mute-btn"
+              title="Toggle Suara (M)"
+              aria-label="Toggle Suara"
+            >
+              SFX ON
+            </button>
+          </div>
+        </header>
+
+        <!-- Dynamic Detour / Event Toast Banner -->
+        <div id="eventToast" class="event-toast hidden" role="status"></div>
+
+        <!-- Title Screen Overlay (Live Idle Jakarta Night Cockpit Behind) -->
+        <section id="menuOverlay" class="screen-overlay">
+          <div class="retro-panel menu-panel">
+            <div class="panel-header">
+              <div class="eyebrow">TRANSJAKARTA PIXEL ARCADE · POV SOPIR</div>
+              <h1 class="game-title">TJ PULSE: NIGHT DRIVER</h1>
+              <p class="game-subtitle">
+                Jaga lajur busway steril, klakson penerobos, dan berhenti pas di halte malam Jakarta!
+              </p>
+            </div>
+
+            <div class="corridor-grid" id="corridorGrid" role="radiogroup" aria-label="Pilih Koridor TransJakarta"></div>
+
+            <div class="controls-legend">
+              <span><strong>A/D · ◀▶</strong> Pindah Lajur</span>
+              <span><strong>SPACE</strong> Klakson Usir Motor</span>
+              <span><strong>S / ↓</strong> Rem di Halte</span>
+            </div>
+
+            <div class="menu-footer">
+              <div class="best-score-chip">
+                REKOR: <strong id="menuBestScore">0</strong>
+              </div>
+              <button type="button" id="btnStartShift" class="retro-cta">
+                ▶ MULAI NARIK
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- End of Shift / Game Over Report Overlay -->
+        <section id="gameOverOverlay" class="screen-overlay hidden">
+          <div class="retro-panel report-panel">
+            <div class="panel-header report-header" id="reportHeader">
+              <div class="eyebrow" id="reportEyebrow">LAPORAN SHIFT MALAM</div>
+              <h2 class="game-title" id="reportTitle">SHIFT SELESAI</h2>
+              <p class="game-subtitle" id="reportReason">Headway habis di jalur malam Jakarta.</p>
+            </div>
+
+            <div class="report-stats">
+              <div class="stat-box">
+                <div class="stat-val" id="statScore">0</div>
+                <div class="stat-lbl">SKOR AKHIR</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-val" id="statDistance">0.0 km</div>
+                <div class="stat-lbl">JARAK TEMPUH</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-val" id="statHalte">0</div>
+                <div class="stat-lbl">HALTE DILAYANI</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-val" id="statHonked">0</div>
+                <div class="stat-lbl">PENEROBOS DIUSIR</div>
+              </div>
+            </div>
+
+            <div class="report-highscore-bar">
+              <span>SKOR TERTINGGI (LOCAL):</span>
+              <strong id="statBestScore">0</strong>
+            </div>
+
+            <div class="report-actions">
+              <button type="button" id="btnChangeRoute" class="retro-btn-secondary">
+                GANTI KORIDOR
+              </button>
+              <button type="button" id="btnRestart" class="retro-cta">
+                ↻ NARIKAN LAGI
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Dedicated Arcade Control Deck Below Viewport (Zero Overlap with Cockpit Dashboard!) -->
+      <div id="touchControls" class="touch-controls hidden">
+        <div class="touch-group-left">
+          <button
+            type="button"
+            id="btnLeft"
+            class="touch-btn touch-dir"
+            aria-label="Pindah Lajur Kiri"
+          >
+            ◀
+          </button>
+          <button
+            type="button"
+            id="btnRight"
+            class="touch-btn touch-dir"
+            aria-label="Pindah Lajur Kanan"
+          >
+            ▶
+          </button>
+        </div>
+
+        <div class="deck-hint">A/D LAJUR · S REM · SPACE KLAKSON</div>
+
+        <div class="touch-group-right">
+          <button
+            type="button"
+            id="btnBrake"
+            class="touch-btn touch-brake"
+            aria-label="Rem Halte"
+          >
+            REM
+          </button>
+          <button
+            type="button"
+            id="btnHorn"
+            class="touch-btn touch-horn"
+            aria-label="Klakson Angin TJ"
+          >
+            KLAKSON
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <script type="module" src="./js/main.js"></script>
+  </body>
+</html>

@@ -12,6 +12,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   Compass,
+  Gamepad2,
   GitBranch,
   Home,
   MessageSquareText,
@@ -58,6 +59,7 @@ import {
   getSuggestedDetourPair,
 } from "@/lib/tjTransitRouter";
 import { dispatchAppNotification } from "@/lib/notificationStore";
+import { isDangerText } from "@/lib/hypeEngine";
 import { useAuth } from "@/lib/authContext";
 import { RoleGuard } from "@/components/auth/RoleGuard";
 import { TjPulseLogo } from "@/components/navigation/TjPulseLogo";
@@ -362,6 +364,18 @@ function TjPulseWorkspace() {
         stillHappeningCount: draft.category === "incident" ? 1 : 0,
         clearedCount: 0,
         status: draft.category === "incident" ? "active" : undefined,
+        severity:
+          draft.category === "incident"
+            ? draft.severity === "danger" ||
+              isDangerText(`${draft.title} ${draft.content}`)
+              ? "danger"
+              : "normal"
+            : undefined,
+        lostFoundType:
+          draft.category === "lost_found"
+            ? draft.lostFoundType ?? "lost"
+            : undefined,
+        imageUrl: draft.imageUrl,
         followUpStatus:
           draft.category !== "incident" ? "Menunggu Respons" : undefined,
         comments: [],
@@ -375,12 +389,30 @@ function TjPulseWorkspace() {
       const existingCustom = loadCustomUserThreads();
       saveCustomUserThreads([newThread, ...existingCustom]);
       if (newThread.category === "incident") {
+        const isDanger = newThread.severity === "danger";
         void dispatchAppNotification({
           targetUid: "ALL",
-          type: "hype_incident",
+          type: isDanger ? "danger_alert" : "hype_incident",
           corridorCode: newThread.corridorCode,
-          title: `Kendala Baru · Koridor ${newThread.corridorCode}${newThread.stopName ? ` (${newThread.stopName})` : ""}`,
+          title: isDanger
+            ? `DANGER · Demo / Kerusuhan di Koridor ${newThread.corridorCode}${newThread.stopName ? ` (${newThread.stopName})` : ""}`
+            : `Kendala Baru · Koridor ${newThread.corridorCode}${newThread.stopName ? ` (${newThread.stopName})` : ""}`,
           body: `${newThread.title} — ${newThread.content}`,
+          threadId: newThread.id,
+          hubId: newThread.hubId,
+          coordinate: newThread.coordinate,
+          actorName: activeProfile.name,
+        });
+      } else if (newThread.category === "lost_found") {
+        const isFound = newThread.lostFoundType === "found";
+        void dispatchAppNotification({
+          targetUid: "ALL",
+          type: "lost_found_alert",
+          corridorCode: newThread.corridorCode,
+          title: isFound
+            ? `Lost & Found · Barang Ditemukan di K${newThread.corridorCode}`
+            : `Lost & Found · Barang Hilang di K${newThread.corridorCode}`,
+          body: `${newThread.title}${newThread.busCode ? ` (${newThread.busCode})` : ""}`,
           threadId: newThread.id,
           hubId: newThread.hubId,
           coordinate: newThread.coordinate,
@@ -672,8 +704,17 @@ function TjPulseWorkspace() {
           </div>
         </div>
 
-        {/* Right Actions: Real-Time Notification Bell + User Profile Avatar */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Right Actions: Mode Game + Real-Time Notification Bell + User Profile Avatar */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <Link
+            href="/game"
+            title="Mode Game: TJ WEAVE 3D"
+            aria-label="Mainkan TJ WEAVE 3D"
+            className="h-9 w-9 rounded-full bg-[#FFF3E6] hover:bg-[#F58220] text-[#F58220] hover:text-white border border-[#F58220]/30 flex items-center justify-center transition shrink-0"
+          >
+            <Gamepad2 className="w-4 h-4" />
+          </Link>
+
           <NotificationCenter
             profile={activeProfile}
             corridors={corridors}

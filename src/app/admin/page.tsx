@@ -31,6 +31,7 @@ import { INITIAL_THREADS, TJ_CORRIDORS } from "@/data/mockTjData";
 import {
   computeHypeScore,
   formatMinutesAgo,
+  isThreadDanger,
   isThreadHype,
   resolveFollowUpStatus,
 } from "@/lib/hypeEngine";
@@ -41,6 +42,7 @@ import {
   adminSetArchived,
   adminSetFollowUpStatus,
   adminSetIncidentResolved,
+  adminSetIncidentSeverity,
   isThreadCompleted,
   loadMergedThreads,
   saveAllThreads,
@@ -57,7 +59,7 @@ import { dispatchAppNotification } from "@/lib/notificationStore";
 import {
   adminUpdateUserRoleInFirestore,
   getInitials,
-  listAllProfilesFromFirestore,
+  subscribeAllProfilesRealtime,
 } from "@/lib/userProfileStore";
 import { useAuth } from "@/lib/authContext";
 import { RoleGuard } from "@/components/auth/RoleGuard";
@@ -76,6 +78,7 @@ const FOLLOW_UP_STEPS: FollowUpStatus[] = [
 const CATEGORY_FILTERS: Array<{ id: "all" | ThreadCategory; label: string }> = [
   { id: "all", label: "Semua" },
   { id: "incident", label: "Kendala" },
+  { id: "lost_found", label: "Lost & Found" },
   { id: "critique", label: "Kritik" },
   { id: "suggestion", label: "Saran" },
   { id: "appreciation", label: "Kesan" },
@@ -145,9 +148,14 @@ function AdminDashboardContent() {
   useEffect(() => {
     if (sectionTab !== "users") return;
     setLoadingUsers(true);
-    void listAllProfilesFromFirestore()
-      .then((list) => setRegisteredUsers(list))
-      .finally(() => setLoadingUsers(false));
+    const unsub = subscribeAllProfilesRealtime(
+      (list) => {
+        setRegisteredUsers(list);
+        setLoadingUsers(false);
+      },
+      () => setLoadingUsers(false)
+    );
+    return () => unsub();
   }, [sectionTab]);
 
   const commitThreads = (next: SocialThread[], feedback?: string) => {
@@ -220,6 +228,34 @@ function AdminDashboardContent() {
       Object.values(crewBroadcasts).sort((a, b) => b.updatedAtMs - a.updatedAtMs),
     [crewBroadcasts]
   );
+
+  const handleToggleDangerIncident = (thread: SocialThread) => {
+    const nextDanger = !isThreadDanger(thread);
+    const next = adminSetIncidentSeverity(
+      threads,
+      thread.id,
+      nextDanger ? "danger" : "normal"
+    );
+    if (nextDanger) {
+      void dispatchAppNotification({
+        targetUid: "ALL",
+        type: "danger_alert",
+        corridorCode: thread.corridorCode,
+        title: `DANGER · Demo / Kerusuhan di Koridor ${thread.corridorCode}${thread.stopName ? ` (${thread.stopName})` : ""}`,
+        body: `Command Center mengaktifkan peringatan DANGER untuk "${thread.title}". Harap hindari area ini.`,
+        threadId: thread.id,
+        hubId: thread.hubId,
+        coordinate: thread.coordinate,
+        actorName: "Command Center Tije",
+      });
+    }
+    commitThreads(
+      next,
+      nextDanger
+        ? `Status DANGER (Demo/Kerusuhan) diaktifkan di Peta 3D & Notifikasi untuk K${thread.corridorCode}.`
+        : `Status DANGER pada K${thread.corridorCode} dinonaktifkan.`
+    );
+  };
 
   const handleToggleResolveIncident = (thread: SocialThread) => {
     const nextResolved = thread.status !== "resolved";
@@ -754,6 +790,15 @@ function AdminDashboardContent() {
                           <p className="text-xs text-slate-600 leading-relaxed mt-0.5">
                             {thread.content}
                           </p>
+                          {thread.imageUrl && (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={thread.imageUrl}
+                              alt={thread.title}
+                              loading="lazy"
+                              className="mt-2.5 w-full max-w-md max-h-56 rounded-2xl object-cover border border-slate-200"
+                            />
+                          )}
                         </div>
 
                         {thread.category === "incident" ? (
@@ -782,27 +827,50 @@ function AdminDashboardContent() {
                               </div>
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => handleToggleResolveIncident(thread)}
-                              className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition shrink-0 ${
-                                thread.status === "resolved"
-                                  ? "bg-[#F3F6FB] border border-slate-200 text-slate-800 hover:bg-slate-200"
-                                  : "bg-[#1BAC47] text-white hover:bg-[#158F3B]"
-                              }`}
-                            >
-                              {thread.status === "resolved" ? (
-                                <>
-                                  <RotateCcw className="w-3.5 h-3.5" />
-                                  <span>Buka Kembali</span>
-                                </>
-                              ) : (
-                                <>
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>Tandai Sudah Lancar (Resmi)</span>
-                                </>
+                            <div className="flex items-center gap-2 flex-wrap shrink-0">
+                              {thread.status !== "resolved" && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleToggleDangerIncident(thread)
+                                  }
+                                  className={`px-3 py-2 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition shrink-0 ${
+                                    isThreadDanger(thread)
+                                      ? "bg-[#DC2626] text-white hover:bg-[#B91C1C]"
+                                      : "bg-[#FEF2F2] border border-red-200 text-[#B91C1C] hover:bg-red-100"
+                                  }`}
+                                >
+                                  <AlertTriangle className="w-3.5 h-3.5 text-[#DC2626] fill-[#FACC15]" />
+                                  <span>
+                                    {isThreadDanger(thread)
+                                      ? "DANGER Aktif"
+                                      : "Tandai DANGER"}
+                                  </span>
+                                </button>
                               )}
-                            </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleToggleResolveIncident(thread)}
+                                className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition shrink-0 ${
+                                  thread.status === "resolved"
+                                    ? "bg-[#F3F6FB] border border-slate-200 text-slate-800 hover:bg-slate-200"
+                                    : "bg-[#1BAC47] text-white hover:bg-[#158F3B]"
+                                }`}
+                              >
+                                {thread.status === "resolved" ? (
+                                  <>
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    <span>Buka Kembali</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>Tandai Sudah Lancar (Resmi)</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
                           </div>
                         ) : (
                           <div className="rounded-xl bg-white border border-slate-200 p-3 space-y-2">

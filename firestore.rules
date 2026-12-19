@@ -47,7 +47,7 @@ rules_version = '2';
 // Read: Public (explicitly requested for 3D map & feed; contains NO private PII)
 // Fields:
 //   - id: string (required, immutable, 1..100 chars, == threadId)
-//   - category: string (required, enum: 'incident' | 'critique' | 'suggestion' | 'appreciation')
+//   - category: string (required, enum: 'incident' | 'critique' | 'suggestion' | 'appreciation' | 'lost_found')
 //   - corridorCode: string (required, 1..16 chars)
 //   - title: string (required, 1..200 chars)
 //   - content: string (required, 1..2000 chars)
@@ -66,6 +66,9 @@ rules_version = '2';
 //   - busCode: string (optional, 0..24 chars)
 //   - coordinate: list (optional, [lng, lat] numbers within [-180..180, -90..90])
 //   - status: string (optional, enum: 'active' | 'resolved')
+//   - severity: string (optional, enum: 'normal' | 'danger')
+//   - lostFoundType: string (optional, enum: 'lost' | 'found')
+//   - imageUrl: string (optional, valid http(s) URL max 500 chars or base64 data:image/(jpeg|jpg|png|webp);base64,... max 350000 chars)
 //   - followUpStatus: string (optional, enum: 'Menunggu Respons' | 'Ramai Didukung' | 'Ditindaklanjuti' | 'Selesai')
 //   - userEchoed: bool (optional)
 //   - userUpvoted: bool (optional)
@@ -110,7 +113,7 @@ rules_version = '2';
 // Fields:
 //   - id: string (required, immutable, 1..120 chars, == notificationId)
 //   - targetUid: string (required, immutable, 1..128 chars - Firebase UID or 'ALL')
-//   - type: string (required, immutable, enum: 'hype_incident' | 'thread_echo' | 'thread_reply' | 'admin_followup' | 'crew_alert' | 'incident_resolved')
+//   - type: string (required, immutable, enum: 'danger_alert' | 'lost_found_alert' | 'hype_incident' | 'thread_echo' | 'thread_reply' | 'admin_followup' | 'crew_alert' | 'incident_resolved')
 //   - corridorCode: string (required, immutable, 1..16 chars)
 //   - title: string (required, immutable, 1..160 chars)
 //   - body: string (required, immutable, 1..500 chars)
@@ -215,6 +218,24 @@ service cloud.firestore {
         data[field] == null ||
         data[field] == '' ||
         (isStringInRange(data[field], 8, maxLen) && isValidUrl(data[field]));
+    }
+
+    function isValidImageDataUrl(val) {
+      return val is string &&
+        val.size() >= 24 &&
+        val.size() <= 350000 &&
+        (val[0:23] == 'data:image/jpeg;base64,' ||
+         val[0:22] == 'data:image/jpg;base64,' ||
+         val[0:22] == 'data:image/png;base64,' ||
+         val[0:23] == 'data:image/webp;base64,');
+    }
+
+    function isOptionalImageUrl(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] == '' ||
+        (isStringInRange(data[field], 8, 500) && isValidUrl(data[field])) ||
+        isValidImageDataUrl(data[field]);
     }
 
     function isIntInRange(val, minVal, maxVal) {
@@ -370,6 +391,9 @@ service cloud.firestore {
                'stillHappeningCount',
                'clearedCount',
                'status',
+               'severity',
+               'lostFoundType',
+               'imageUrl',
                'followUpStatus',
                'comments',
                'userEchoed',
@@ -401,7 +425,7 @@ service cloud.firestore {
              ]) &&
              isStringInRange(data.id, 1, 100) &&
              data.id == threadId &&
-             data.category in ['incident', 'critique', 'suggestion', 'appreciation'] &&
+             data.category in ['incident', 'critique', 'suggestion', 'appreciation', 'lost_found'] &&
              isStringInRange(data.corridorCode, 1, 16) &&
              isStringInRange(data.title, 1, 200) &&
              isStringInRange(data.content, 1, 2000) &&
@@ -424,6 +448,13 @@ service cloud.firestore {
              (!('status' in data) ||
               data.status == null ||
               data.status in ['active', 'resolved']) &&
+             (!('severity' in data) ||
+              data.severity == null ||
+              data.severity in ['normal', 'danger']) &&
+             (!('lostFoundType' in data) ||
+              data.lostFoundType == null ||
+              data.lostFoundType in ['lost', 'found']) &&
+             isOptionalImageUrl(data, 'imageUrl') &&
              (!('followUpStatus' in data) ||
               data.followUpStatus == null ||
               data.followUpStatus in [
@@ -523,6 +554,8 @@ service cloud.firestore {
              data.id == notificationId &&
              isStringInRange(data.targetUid, 1, 128) &&
              data.type in [
+               'danger_alert',
+               'lost_found_alert',
                'hype_incident',
                'thread_echo',
                'thread_reply',

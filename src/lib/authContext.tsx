@@ -22,6 +22,7 @@ import { getFirebaseAuth, getGoogleProvider } from "@/lib/firebaseClient";
 import {
   loadOrCreateUserProfileFromFirestore,
   saveUserProfile,
+  subscribeUserProfileRealtime,
 } from "@/lib/userProfileStore";
 
 export const CREW_ACCESS_CODE = "TJ-CREW-2025";
@@ -149,9 +150,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       });
 
-    // 3. Subscribe to Firebase Auth state changes
+    // 3. Subscribe to Firebase Auth state changes + real-time profile document listener
+    let unsubProfile: (() => void) | null = null;
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!active) return;
+      if (unsubProfile) {
+        unsubProfile();
+        unsubProfile = null;
+      }
       if (!user || user.isAnonymous) {
         setFirebaseUser(null);
         setProfile(null);
@@ -171,6 +177,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
         if (!active) return;
         setProfile(loaded);
+        unsubProfile = subscribeUserProfileRealtime(user.uid, (liveProfile) => {
+          if (!active) return;
+          setProfile(liveProfile);
+        });
       } catch {
         if (!active) return;
         setProfile(null);
@@ -181,6 +191,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       active = false;
+      if (unsubProfile) unsubProfile();
       unsubscribe();
     };
   }, []);

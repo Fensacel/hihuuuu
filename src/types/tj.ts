@@ -147,11 +147,16 @@ export interface BusTelemetrySnapshot {
 
 export type ThreadCategory =
   | "incident"
+  | "lost_found"
   | "critique"
   | "suggestion"
   | "appreciation";
 
+export type LostFoundType = "lost" | "found";
+
 export type IncidentStatus = "active" | "resolved";
+
+export type IncidentSeverity = "normal" | "danger";
 
 export type FollowUpStatus =
   | "Menunggu Respons"
@@ -192,6 +197,9 @@ export interface SocialThread {
   stillHappeningCount: number;
   clearedCount: number;
   status?: IncidentStatus;
+  severity?: IncidentSeverity;
+  lostFoundType?: LostFoundType;
+  imageUrl?: string;
   followUpStatus?: FollowUpStatus;
   comments: ThreadComment[];
   userEchoed?: boolean;
@@ -267,6 +275,9 @@ export type ActiveTab = "routes" | "feed";
 
 export interface NewThreadDraft {
   category: ThreadCategory;
+  severity?: IncidentSeverity;
+  lostFoundType?: LostFoundType;
+  imageUrl?: string;
   corridorCode: string;
   hubId?: HubId;
   stopName?: string;
@@ -279,6 +290,8 @@ export interface NewThreadDraft {
 export type UserRole = "user" | "crew" | "admin";
 
 export type NotificationType =
+  | "danger_alert"
+  | "lost_found_alert"
   | "hype_incident"
   | "thread_echo"
   | "thread_reply"

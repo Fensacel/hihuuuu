@@ -15,10 +15,14 @@ import {
   extractPolylineSlice,
   haversineMeters,
 } from "@/lib/geoPolyline";
-import { computeCorridorEffectiveStatus } from "@/lib/hypeEngine";
+import {
+  computeCorridorEffectiveStatus,
+  isThreadDanger,
+} from "@/lib/hypeEngine";
 
 const TRANSFER_PENALTY_MINUTES = 5;
 const INCIDENT_PENALTY_MINUTES = 60;
+const DANGER_PENALTY_MINUTES = 180;
 const CROWDED_PENALTY_MINUTES = 10;
 const NON_BRT_TRANSFER_EXTRA_MINUTES = 4;
 const WALK_TRANSFER_MAX_METERS = 280;
@@ -28,6 +32,7 @@ interface ActiveIncidentPoint {
   hubId?: HubId;
   coordinate?: LngLat;
   label: string;
+  isDanger: boolean;
 }
 
 interface CanonicalNode {
@@ -496,11 +501,15 @@ function getActiveIncidents(threads: SocialThread[]): ActiveIncidentPoint[] {
     if (t.category === "incident" && t.status === "active" && !t.archived) {
       const stopLabel =
         t.stopName ?? (t.hubId ? TJ_HUBS[t.hubId].shortName : "Jalur TJ");
+      const danger = isThreadDanger(t);
       list.push({
         hubId: t.hubId,
         coordinate:
           t.coordinate ?? (t.hubId ? TJ_HUBS[t.hubId].coordinate : undefined),
-        label: `Koridor ${t.corridorCode} · ${stopLabel}`,
+        label: danger
+          ? `DANGER · Koridor ${t.corridorCode} · ${stopLabel}`
+          : `Koridor ${t.corridorCode} · ${stopLabel}`,
+        isDanger: danger,
       });
     }
   }
@@ -512,19 +521,21 @@ function getEdgeHitIncidents(
   fromNode: CanonicalNode,
   toNode: CanonicalNode,
   activeIncidents: ActiveIncidentPoint[]
-): string[] {
-  if (activeIncidents.length === 0) return [];
+): { labels: string[]; hasDanger: boolean } {
+  if (activeIncidents.length === 0) return { labels: [], hasDanger: false };
   const hits: string[] = [];
+  let hasDanger = false;
   for (const inc of activeIncidents) {
+    const radius = inc.isDanger ? 450 : 300;
     const hitsHub =
       Boolean(inc.hubId) &&
       (fromNode.hubId === inc.hubId || toNode.hubId === inc.hubId);
     let hitsRoad = false;
     if (!hitsHub && inc.coordinate) {
       if (
-        haversineMeters(edge.fromCoord, inc.coordinate) <= 300 ||
-        haversineMeters(edge.toCoord, inc.coordinate) <= 300 ||
-        haversineMeters(edge.midCoord, inc.coordinate) <= 300
+        haversineMeters(edge.fromCoord, inc.coordinate) <= radius ||
+        haversineMeters(edge.toCoord, inc.coordinate) <= radius ||
+        haversineMeters(edge.midCoord, inc.coordinate) <= radius
       ) {
         hitsRoad = true;
       } else if (edge.distanceKm > 0.8) {
@@ -537,18 +548,19 @@ function getEdgeHitIncidents(
           (edge.midCoord[1] + edge.toCoord[1]) / 2,
         ];
         if (
-          haversineMeters(q1, inc.coordinate) <= 300 ||
-          haversineMeters(q3, inc.coordinate) <= 300
+          haversineMeters(q1, inc.coordinate) <= radius ||
+          haversineMeters(q3, inc.coordinate) <= radius
         ) {
           hitsRoad = true;
         }
       }
     }
-    if ((hitsHub || hitsRoad) && !hits.includes(inc.label)) {
-      hits.push(inc.label);
+    if (hitsHub || hitsRoad) {
+      if (inc.isDanger) hasDanger = true;
+      if (!hits.includes(inc.label)) hits.push(inc.label);
     }
   }
-  return hits;
+  return { labels: hits, hasDanger };
 }
 
 function extractBestLegPolyline(
@@ -655,7 +667,7 @@ function runAllStopDijkstra(
 
       for (const edge of rides) {
         const toNode = graph.nodes.get(edge.toNodeId)!;
-        const hitIncidentLabels = getEdgeHitIncidents(
+        const { labels: hitIncidentLabels, hasDanger } = getEdgeHitIncidents(
           edge,
           fromNode,
           toNode,
@@ -664,7 +676,9 @@ function runAllStopDijkstra(
 
         let penalty = edge.serviceBias * 0.25;
         if (avoidIncidents) {
-          if (hitIncidentLabels.length > 0) {
+          if (hasDanger) {
+            penalty += DANGER_PENALTY_MINUTES;
+          } else if (hitIncidentLabels.length > 0) {
             penalty += INCIDENT_PENALTY_MINUTES;
           } else if (isCrowded) {
             penalty += CROWDED_PENALTY_MINUTES * 0.25;

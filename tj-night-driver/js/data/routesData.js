@@ -1,0 +1,98 @@
+/**
+ * TransJakarta Night Driver — 3 Corridor Presets, Halte Checkpoints & Detour Events
+ */
+
+export const CORRIDOR_ROUTES = [
+  {
+    id: "K1",
+    code: "K1",
+    ledLabel: "K1 · MONAS",
+    name: "Koridor 1 (Blok M – Kota)",
+    difficultyLabel: "NORMAL",
+    badgeColor: "#D62126",
+    description: "Poros Sudirman–Thamrin. Busway dominan, lalu lintas seimbang.",
+    baseCruiseKmh: 62,
+    buswayBonusKmh: 12,
+    maxKmh: 82,
+    spawnIntervalSec: 1.05,
+    motoIntruderChance: 0.34,
+    angkotHazardChance: 0.22,
+    initialHeadwaySec: 46,
+    halteIntervalMeters: 600,
+    detourWarningText: "GANGGUAN DEPAN! AMBIL JALUR KANAN → DETOUR 6A",
+    detourAtMeters: 1500,
+    haltes: [
+      "Blok M",
+      "CSW / ASEAN",
+      "Semanggi",
+      "Karet",
+      "Dukuh Atas",
+      "Bundaran HI",
+      "Monas",
+      "Kota",
+    ],
+  },
+  {
+    id: "K9",
+    code: "K9",
+    ledLabel: "K9 · PLUIT",
+    name: "Koridor 9 (Pinang Ranti – Pluit)",
+    difficultyLabel: "RAMAI",
+    badgeColor: "#2AA198",
+    description: "Via Cawang–Gatot Subroto. Banyak angkot ngetem & motor nekat!",
+    baseCruiseKmh: 66,
+    buswayBonusKmh: 13,
+    maxKmh: 88,
+    spawnIntervalSec: 0.84,
+    motoIntruderChance: 0.46,
+    angkotHazardChance: 0.36,
+    initialHeadwaySec: 44,
+    halteIntervalMeters: 600,
+    detourWarningText: "GANGGUAN PANCORAN! AMBIL JALUR KANAN → DETOUR 6A",
+    detourAtMeters: 1500,
+    haltes: [
+      "Pinang Ranti",
+      "Cawang",
+      "Pancoran",
+      "Tegal Parang",
+      "Kuningan Barat",
+      "Semanggi",
+      "Slipi",
+      "Pluit",
+    ],
+  },
+  {
+    id: "B25",
+    code: "B25",
+    ledLabel: "B25 · DUKUH ATAS",
+    name: "Rute B25 (Bekasi – Dukuh Atas)",
+    difficultyLabel: "CEPAT",
+    badgeColor: "#1D4ED8",
+    description: "Ekspres via Tol Becakayu. Kecepatan tinggi & rintangan rapat!",
+    baseCruiseKmh: 76,
+    buswayBonusKmh: 14,
+    maxKmh: 98,
+    spawnIntervalSec: 0.72,
+    motoIntruderChance: 0.38,
+    angkotHazardChance: 0.26,
+    initialHeadwaySec: 42,
+    halteIntervalMeters: 600,
+    detourWarningText: "GALIAN BECAKAYU! AMBIL JALUR KANAN → DETOUR 9",
+    detourAtMeters: 1500,
+    haltes: [
+      "Bekasi Barat",
+      "Jatibening",
+      "Cawang Sentral",
+      "Pancoran Barat",
+      "Kuningan",
+      "Karet Sudirman",
+      "Dukuh Atas",
+    ],
+  },
+];
+
+export const LANE_CENTERS = [-1.5, -0.5, 0.5, 1.5]; // 4 discrete lanes: 0 (Busway) .. 3 (Rightmost)
+
+export function getRouteById(routeId) {
+  return CORRIDOR_ROUTES.find((r) => r.id === routeId) || CORRIDOR_ROUTES[0];
+}
