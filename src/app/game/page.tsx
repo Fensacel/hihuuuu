@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -17,6 +17,7 @@ import {
   VolumeX,
   Zap,
 } from "lucide-react";
+import { VehicleShowcase } from "@/components/game/VehicleShowcase";
 import { RoleGuard } from "@/components/auth/RoleGuard";
 import {
   BOOST_MIN_ACTIVATION,
@@ -56,6 +57,7 @@ function TjWeaveCareerContent() {
   const popupIdRef = useRef(1);
 
   const [career, setCareer] = useState<WeaveCareerState>(() => defaultCareerState());
+  const [previewId, setPreviewId] = useState<VehicleId>("mikrotrans");
   const [menuTab, setMenuTab] = useState<"levels" | "garage">("levels");
   const [selectedMapId, setSelectedMapId] = useState<MapThemeId>("pasar_minggu");
   const [selectedLevel, setSelectedLevel] = useState<number>(1);
@@ -156,6 +158,7 @@ function TjWeaveCareerContent() {
   );
 
   const handleSelectOrBuyVehicle = (vid: VehicleId) => {
+    setPreviewId(vid);
     const cfg = getVehicleConfig(vid);
     const owned = career.ownedVehicles.includes(vid);
 
@@ -225,7 +228,7 @@ function TjWeaveCareerContent() {
   };
 
   const boostPct = Math.round(hud.boostEnergy);
-  const boostReady = boostPct >= BOOST_MIN_ACTIVATION;
+  const boostReady = hud.boostEnergy >= BOOST_MIN_ACTIVATION;
   const levelProgressPct = hud.isEndless
     ? 100
     : Math.min(
@@ -355,58 +358,31 @@ function TjWeaveCareerContent() {
             </div>
           </div>
 
-          {/* Bottom Portrait Thumb Zone */}
-          <div className="px-4 pb-[max(18px,env(safe-area-inset-bottom))] flex flex-col items-center gap-2">
-            <div className="w-full max-w-[260px] h-2 rounded-full bg-zinc-950/65 border border-white/25 overflow-hidden backdrop-blur-sm">
-              <div
-                className="h-full bg-gradient-to-r from-sky-400 via-amber-300 to-orange-500 transition-[width] duration-75"
-                style={{ width: `${boostPct}%` }}
-              />
-            </div>
-
-            <div className="w-full max-w-[340px] flex items-center justify-between gap-3 pointer-events-auto">
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  controllerRef.current?.nudgeLane(-1);
-                }}
-                aria-label="Geser Kiri"
-                className="w-14 h-12 rounded-2xl bg-zinc-950/45 active:bg-white/90 active:text-zinc-950 text-white border border-white/30 backdrop-blur-sm text-lg font-extrabold flex items-center justify-center transition"
-              >
-                ◀
-              </button>
-
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  controllerRef.current?.activateBoost();
-                }}
-                className={`flex-1 h-12 rounded-full border-2 font-mono text-xs font-extrabold tracking-wider shadow-lg inline-flex items-center justify-center gap-1.5 transition ${
-                  hud.boosting
-                    ? "bg-orange-500 text-white border-white animate-pulse"
-                    : boostReady
-                      ? "bg-amber-400 hover:bg-amber-300 text-zinc-950 border-white active:scale-95"
-                      : "bg-zinc-900/70 text-zinc-400 border-white/20"
-                }`}
-              >
-                <Zap className="w-3.5 h-3.5" />
-                <span>{hud.boosting ? "BOOST AKTIF!" : `BOOST (${boostPct}%)`}</span>
-              </button>
-
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  controllerRef.current?.nudgeLane(1);
-                }}
-                aria-label="Geser Kanan"
-                className="w-14 h-12 rounded-2xl bg-zinc-950/45 active:bg-white/90 active:text-zinc-950 text-white border border-white/30 backdrop-blur-sm text-lg font-extrabold flex items-center justify-center transition"
-              >
-                ▶
-              </button>
-            </div>
+          <div className="flex flex-col items-center gap-2 px-3 pb-[max(14px,env(safe-area-inset-bottom))]">
+            {hud.distanceM < 115 && (
+              <span className="rounded-full bg-slate-950/65 px-3 py-1 text-xs font-semibold text-white backdrop-blur-sm">
+                Geser kiri atau kanan untuk pindah lajur
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => controllerRef.current?.activateBoost()}
+              aria-label="Aktifkan boost"
+              disabled={!boostReady || hud.boosting}
+              className={`relative flex h-12 w-44 touch-manipulation items-center justify-center gap-1.5 overflow-hidden rounded-full border font-mono text-xs font-extrabold shadow-lg transition active:scale-95 [@media(max-height:500px)]:h-10 ${
+                hud.boosting
+                  ? "bg-orange-500 text-white border-white"
+                  : boostReady
+                    ? "pointer-events-auto bg-amber-400 text-zinc-950 border-white"
+                    : "bg-slate-950/75 text-white border-white/30"
+              }`}
+            >
+              <Zap className="size-4" />
+              {hud.boosting ? "BOOST AKTIF!" : `BOOST ${boostPct}%`}
+              <span className="absolute bottom-1 inset-x-5 h-1 overflow-hidden rounded-full bg-black/25">
+                <span className="block h-full rounded-full bg-white transition-[width] duration-75" style={{ width: `${boostPct}%` }} />
+              </span>
+            </button>
           </div>
         </div>
       )}
@@ -495,6 +471,7 @@ function TjWeaveCareerContent() {
                 <button
                   type="button"
                   onClick={() => {
+                    setPreviewId(career.selectedVehicle);
                     setMenuTab("garage");
                     controllerRef.current?.playUiClick();
                   }}
@@ -515,6 +492,11 @@ function TjWeaveCareerContent() {
 
             {/* Scrollable Tab Body */}
             <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
+              {menuTab === "garage" && (
+                <div className="sticky top-0 z-10 -mx-4 -mt-2 [@media(max-height:620px)]:static">
+                  <VehicleShowcase id={previewId} onPreview={setPreviewId} />
+                </div>
+              )}
               {shopNotice && (
                 <div className="rounded-xl bg-zinc-950 text-white px-3 py-2 text-xs font-bold text-center">
                   {shopNotice}
@@ -717,10 +699,10 @@ function TjWeaveCareerContent() {
                       <div
                         key={veh.id}
                         onClick={() => {
-                          controllerRef.current?.previewVehicle(veh.id);
+                          setPreviewId(veh.id);
                           controllerRef.current?.playUiClick();
                         }}
-                        className={`rounded-2xl p-3 border-2 transition cursor-pointer ${
+                        className={`rounded-2xl p-3 border-2 transition cursor-pointer ${previewId === veh.id ? "ring-2 ring-sky-400 ring-offset-1" : ""} ${
                           equipped
                             ? "border-[#0E3C8C] bg-blue-50/90"
                             : "border-zinc-200 bg-white hover:border-zinc-400"
@@ -927,6 +909,7 @@ function TjWeaveCareerContent() {
                 <button
                   type="button"
                   onClick={() => {
+                    setPreviewId(career.selectedVehicle);
                     setMenuTab("garage");
                     controllerRef.current?.returnToMenu();
                   }}

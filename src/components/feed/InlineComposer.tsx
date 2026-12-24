@@ -18,6 +18,7 @@ import type {
   ThreadCategory,
   TjCorridor,
 } from "@/types/tj";
+import { allStops } from "@/lib/transitGraph";
 import { TJ_CORRIDORS } from "@/data/mockTjData";
 import { isDangerText } from "@/lib/hypeEngine";
 import { compressImageFileForThread } from "@/lib/imageUpload";
@@ -46,6 +47,9 @@ export function InlineComposer({
   const [severity, setSeverity] = useState<IncidentSeverity>("normal");
   const [lostFoundType, setLostFoundType] = useState<LostFoundType>("lost");
   const [corridorCode, setCorridorCode] = useState("1");
+  const [stopId, setStopId] = useState("");
+  const corridor = corridors.find((c) => c.code === corridorCode);
+  const stops = corridor ? allStops(corridor) : [];
   const [content, setContent] = useState("");
   const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -80,20 +84,22 @@ export function InlineComposer({
           ? "danger"
           : "normal"
         : undefined;
-    const firstStop = corridors.find((c) => c.code === corridorCode)?.stops?.[0];
+    const chosen =
+      category === "incident" ? stops.find((s) => s.id === stopId) : undefined;
     onSubmitDraft({
       category,
       severity: resolvedSeverity,
       lostFoundType: category === "lost_found" ? lostFoundType : undefined,
       imageUrl,
       corridorCode,
-      hubId: firstStop?.hubId,
-      stopName: firstStop?.name,
-      coordinate: firstStop?.coordinate,
+      hubId: chosen?.hubId,
+      stopName: chosen?.name,
+      coordinate: chosen?.coordinate,
       title,
       content: trimmed,
     });
     setContent("");
+    setStopId("");
     setSeverity("normal");
     setImageUrl(undefined);
     setPhotoError(null);
@@ -152,7 +158,10 @@ export function InlineComposer({
         <select
           aria-label="Pilih koridor"
           value={corridorCode}
-          onChange={(e) => setCorridorCode(e.target.value)}
+          onChange={(e) => {
+            setCorridorCode(e.target.value);
+            setStopId("");
+          }}
           className="font-mono text-[11px] font-bold px-2 py-1 rounded-lg bg-[#EEF4FF] border border-[#0E3C8C]/20 text-[#0E3C8C]"
         >
           {corridors.map((c) => (
@@ -162,6 +171,23 @@ export function InlineComposer({
           ))}
         </select>
       </div>
+
+      {category === "incident" && (
+        <select
+          aria-label="Lokasi kendala"
+          value={stopId}
+          onChange={(e) => setStopId(e.target.value)}
+          required
+          className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+        >
+          <option value="">Pilih halte terdekat dengan kendala</option>
+          {stops.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+      )}
 
       {category === "incident" && (
         <button

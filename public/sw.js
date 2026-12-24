@@ -1,5 +1,5 @@
 /* tije · TJ PULSE 3D Service Worker (PWA v3 — Safe for Next.js Turbopack HMR & Firebase Auth) */
-const CACHE_VERSION = "tije-pwa-v3";
+const CACHE_VERSION = "tije-pwa-v4";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 

@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import { returnStops, selectTrip } from "@/lib/transitGraph";
+
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -16,13 +17,15 @@ import { computeCorridorEffectiveStatus } from "@/lib/hypeEngine";
 
 interface CorridorDetailViewProps {
   corridor: TjCorridor;
+  tripSelection: string;
+  onTripChange: (id: string) => void;
   threads: SocialThread[];
   onBack: () => void;
   onSelectBusById: (busId: string) => void;
   onOpenDetourForCorridor: (
     corridorCode: string,
     hubId?: HubId,
-    coordinate?: LngLat
+    coordinate?: LngLat,
   ) => void;
   onSwitchCorridor: (code: string) => void;
 }
@@ -34,20 +37,22 @@ interface CorridorDetailViewProps {
  */
 export function CorridorDetailView({
   corridor,
+  tripSelection,
+  onTripChange,
   threads,
   onBack,
   onSelectBusById,
   onOpenDetourForCorridor,
   onSwitchCorridor,
 }: CorridorDetailViewProps) {
-  const [reversed, setReversed] = useState(false);
+  const reversed = tripSelection === "inbound";
 
   const effectiveStatus = computeCorridorEffectiveStatus(corridor, threads);
   const activeIncidents = threads.filter(
     (t) =>
       t.category === "incident" &&
       t.status === "active" &&
-      t.corridorCode === corridor.code
+      t.corridorCode === corridor.code,
   );
   const fleetCodes =
     FLEET_CODES_BY_CORRIDOR[corridor.code] ??
@@ -56,7 +61,21 @@ export function CorridorDetailView({
       return `TJ-${clean}${String(i + 1).padStart(2, "0")}`;
     });
 
-  const displayStops = reversed ? [...corridor.stops].reverse() : corridor.stops;
+  const hasReturn = returnStops(corridor).length > 1;
+  const trip = selectTrip(corridor, tripSelection);
+  const { stops: displayStops, headsign } = trip;
+  const days = trip.calendar?.weekdays
+    .split("")
+    .flatMap((enabled, i) =>
+      enabled === "1"
+        ? [["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"][i]]
+        : [],
+    );
+  const buses = hasReturn
+    ? reversed
+      ? fleetCodes.slice(Math.ceil(fleetCodes.length / 2))
+      : fleetCodes.slice(0, Math.ceil(fleetCodes.length / 2))
+    : fleetCodes;
 
   return (
     <div className="space-y-3.5 pb-6">
@@ -89,19 +108,20 @@ export function CorridorDetailView({
                 </span>
               </div>
               <h2 className="text-sm font-extrabold text-white tracking-tight mt-1.5 leading-snug">
-                {reversed
-                  ? `${corridor.destination} – ${corridor.origin}`
-                  : corridor.name}
+                {displayStops[0].name} – {displayStops.at(-1)?.name}
               </h2>
               <p className="text-[11px] text-blue-200 mt-0.5">
-                via {corridor.via}
+                {headsign ? "Arah " + headsign : corridor.via}
+                {!hasReturn && " · Satu arah"}
               </p>
             </div>
           </div>
 
           <button
             type="button"
-            onClick={() => setReversed((v) => !v)}
+            disabled={!hasReturn || trip.variant}
+            hidden={!hasReturn || trip.variant}
+            onClick={() => onTripChange(reversed ? "outbound" : "inbound")}
             title="Balik arah rute"
             aria-label="Balik arah rute"
             className="h-8 w-8 rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center text-white shrink-0 transition"
@@ -110,20 +130,46 @@ export function CorridorDetailView({
           </button>
         </div>
 
+        {Boolean(corridor.variants?.length) && (
+          <select
+            aria-label="Pilih variasi perjalanan"
+            value={tripSelection}
+            onChange={(e) => onTripChange(e.target.value)}
+            className="w-full rounded-lg bg-white text-slate-900 text-xs p-2"
+          >
+            <option value="outbound">
+              Utama · {corridor.outboundHeadsign}
+            </option>
+            {hasReturn && (
+              <option value="inbound">
+                Utama · {corridor.inboundHeadsign}
+              </option>
+            )}
+            {corridor.variants?.map((v) => (
+              <option key={v.tripId} value={v.tripId}>
+                {v.tripId} · {v.headsign}
+              </option>
+            ))}
+          </select>
+        )}
+        {days && (
+          <p className="text-[11px] text-blue-100">
+            {days.length === 7 ? "Setiap hari" : days.join(", ")} · Jadwal GTFS
+            (WIB)
+          </p>
+        )}
         {/* Compact Metrics Row */}
         <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/15 text-[11px]">
           <div>
             <div className="text-blue-200 text-[10px]">Headway</div>
             <div className="font-mono font-bold flex items-center gap-1 mt-0.5">
               <Clock className="w-3 h-3" />
-              {corridor.headwayMinutes} mnt
+              {trip.headwayMinutes ? trip.headwayMinutes + " mnt" : "—"}
             </div>
           </div>
           <div>
             <div className="text-blue-200 text-[10px]">Operasional</div>
-            <div className="font-mono font-bold mt-0.5 truncate">
-              {corridor.operatingHours.split(" ")[0]}–22:00
-            </div>
+            <div className="font-mono font-bold mt-0.5">{trip.hours}</div>
           </div>
           <div>
             <div className="text-blue-200 text-[10px]">Kondisi</div>
@@ -158,7 +204,7 @@ export function CorridorDetailView({
               onOpenDetourForCorridor(
                 corridor.code,
                 activeIncidents[0].hubId,
-                activeIncidents[0].coordinate
+                activeIncidents[0].coordinate,
               )
             }
             className="w-full py-2 px-3 rounded-xl bg-[#F58220] hover:bg-[#E07112] text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-[0.99] transition shadow-xs"
@@ -169,32 +215,34 @@ export function CorridorDetailView({
         </div>
       )}
 
-      {/* Active Fleet Quick-Pick Strip */}
-      <div className="rounded-2xl bg-white border border-slate-200 p-3 space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-extrabold text-[#0E3C8C] flex items-center gap-1.5">
-            <Radio className="w-3.5 h-3.5 text-[#F58220]" />
-            Armada Live di Peta ({fleetCodes.length})
-          </span>
-          <span className="text-[10px] text-slate-400">
-            Ketuk bus untuk lacak
-          </span>
+      {!trip.variant && (
+        <div className="rounded-2xl bg-white border border-slate-200 p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-extrabold text-[#0E3C8C] flex items-center gap-1.5">
+              <Radio className="w-3.5 h-3.5 text-[#F58220]" />
+              Simulasi armada ({buses.length})
+            </span>
+            <span className="text-[10px] text-slate-400">
+              Ketuk bus untuk lacak
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            {buses.map((busCode) => (
+              <button
+                key={busCode}
+                type="button"
+                onClick={() =>
+                  onSelectBusById(`bus-${corridor.code}-${busCode}`)
+                }
+                className="shrink-0 px-2.5 py-1.5 rounded-xl bg-[#EEF4FF] hover:bg-[#0E3C8C] hover:text-white text-[#0E3C8C] border border-[#0E3C8C]/20 font-mono text-[11px] font-bold flex items-center gap-1.5 transition"
+              >
+                <Bus className="w-3 h-3" />
+                {busCode}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-          {fleetCodes.slice(0, 6).map((busCode) => (
-            <button
-              key={busCode}
-              type="button"
-              onClick={() => onSelectBusById(`bus-${corridor.code}-${busCode}`)}
-              className="shrink-0 px-2.5 py-1.5 rounded-xl bg-[#EEF4FF] hover:bg-[#0E3C8C] hover:text-white text-[#0E3C8C] border border-[#0E3C8C]/20 font-mono text-[11px] font-bold flex items-center gap-1.5 transition"
-            >
-              <Bus className="w-3 h-3" />
-              {busCode}
-            </button>
-          ))}
-        </div>
-      </div>
-
+      )}
       {/* Colored Vertical Stop Sequence (TIJE Style) */}
       <div className="rounded-2xl bg-white border border-slate-200 p-4">
         <h3 className="text-xs font-extrabold text-[#0E3C8C] mb-3">
@@ -208,10 +256,10 @@ export function CorridorDetailView({
           {displayStops.map((stop, idx) => {
             const isTerminal = idx === 0 || idx === displayStops.length - 1;
             const hasIncident = activeIncidents.some(
-              (inc) => inc.hubId && inc.hubId === stop.hubId
+              (inc) => inc.hubId && inc.hubId === stop.hubId,
             );
             const otherCorridors = stop.connectedCorridors.filter(
-              (c) => c !== corridor.code
+              (c) => c !== corridor.code,
             );
 
             return (

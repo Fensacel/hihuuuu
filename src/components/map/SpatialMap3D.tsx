@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { addDirectionArrows, addStopNames, tintBaseMap } from "./transitStyle";
 import * as maplibregl from "maplibre-gl";
 import { ChevronLeft, Crosshair, Layers, X } from "lucide-react";
 import type {
@@ -15,19 +16,15 @@ import type {
   TjCorridor,
   TransitItinerary,
 } from "@/types/tj";
+import { prepareCorridor, telemetryForBus } from "@/lib/busTelemetry";
+import { selectTrip } from "@/lib/transitGraph";
 import { FLEET_CODES_BY_CORRIDOR } from "@/data/mockTjData";
 import { OPERATIONAL_STATUS_META } from "@/lib/crewStatusStore";
 import { isThreadDanger } from "@/lib/hypeEngine";
+import { interpolateAngle, samplePolylineAtDistance } from "@/lib/geoPolyline";
 import {
-  buildCumulativeDistances,
-  ensureOppositeDirections,
-  findClosestVertexIndex,
-  interpolateAngle,
-  samplePolylineAtDistance,
-} from "@/lib/geoPolyline";
-import {
+  hasLiveFix,
   computeDelayMinutes,
-  formatWibClock,
   isBusStalled,
   snapCoordinateToRoute,
 } from "@/lib/liveGpsEngine";
@@ -39,14 +36,13 @@ const INITIAL_PITCH = 52;
 const INITIAL_BEARING = -15;
 const BUS_VISIBLE_MIN_ZOOM = 13.8;
 const MIN_HEADWAY_METERS = 500;
-const BASE_CLOCK_MINUTES = 8 * 60 + 15; // Deterministic 08:15 WIB
 
 export interface LiveGpsOverride {
   busId: string;
   mode: "demo" | "real";
   isStalled: boolean;
   userCoord?: LngLat;
-  contributors: number;
+  timestamp?: number;
 }
 
 interface SpatialMap3DProps {
@@ -55,6 +51,7 @@ interface SpatialMap3DProps {
   crewBroadcasts: Record<string, BusCrewBroadcast>;
   serviceFilter: "Semua" | ServiceType;
   selectedCorridorCode: string | null;
+  tripSelection: string;
   selectedBusId: string | null;
   activeItinerary: TransitItinerary | null;
   snapState: SnapState;
@@ -72,23 +69,10 @@ interface SpatialMap3DProps {
   onClearItinerary: () => void;
 }
 
-interface PreparedCorridor {
-  corridor: TjCorridor;
-  outbound: LngLat[];
-  inbound: LngLat[];
-  outCum: number[];
-  inCum: number[];
-  outLen: number;
-  inLen: number;
-  laneOffsetMeters: number;
-  outStopDistances: number[];
-  inStopDistances: number[];
-}
-
 function createBusMarkerElement(
   corridorCode: string,
   color = "#09090B",
-  textColor = "#FFFFFF"
+  textColor = "#FFFFFF",
 ): {
   root: HTMLDivElement;
   body: HTMLDivElement;
@@ -96,7 +80,8 @@ function createBusMarkerElement(
   badge: HTMLDivElement;
 } {
   const root = document.createElement("div");
-  root.className = "relative flex items-center justify-center cursor-pointer select-none";
+  root.className =
+    "relative flex items-center justify-center cursor-pointer select-none";
   root.style.width = "34px";
   root.style.height = "34px";
   root.style.zIndex = "10";
@@ -179,7 +164,7 @@ function createIncidentMarkerElement(thread: SocialThread): HTMLButtonElement {
 
 function createTransitEndpointElement(
   badgeText: string,
-  subtitle: string
+  subtitle: string,
 ): HTMLDivElement {
   const badgeBg = badgeText === "A" ? "bg-[#F58220]" : "bg-[#1BAC47]";
   const el = document.createElement("div");
@@ -214,6 +199,7 @@ export function SpatialMap3D({
   serviceFilter,
   selectedCorridorCode,
   selectedBusId,
+  tripSelection,
   activeItinerary,
   snapState,
   liveGpsOverride,
@@ -238,20 +224,23 @@ export function SpatialMap3D({
   const [autoFollow, setAutoFollow] = useState(true);
 
   // Refs synced from props for zero-thrashing 60fps RAF loop
+  const selectionRef = useRef(tripSelection);
   const selectedCorridorRef = useRef<string | null>(selectedCorridorCode);
   const serviceFilterRef = useRef<"Semua" | ServiceType>(serviceFilter);
   const selectedBusIdRef = useRef<string | null>(selectedBusId);
   const showAllFleetRef = useRef<boolean>(showAllFleet);
   const autoFollowRef = useRef<boolean>(autoFollow);
   const liveGpsOverrideRef = useRef<LiveGpsOverride | null>(liveGpsOverride);
-  const crewBroadcastsRef = useRef<Record<string, BusCrewBroadcast>>(crewBroadcasts);
+  const crewBroadcastsRef =
+    useRef<Record<string, BusCrewBroadcast>>(crewBroadcasts);
   const onSelectBusRef = useRef(onSelectBus);
   const onSelectCorridorRef = useRef(onSelectCorridor);
   const onTelemetryUpdateRef = useRef(onTelemetryUpdate);
 
   useEffect(() => {
     selectedCorridorRef.current = selectedCorridorCode;
-  }, [selectedCorridorCode]);
+    selectionRef.current = tripSelection;
+  }, [selectedCorridorCode, tripSelection]);
   useEffect(() => {
     serviceFilterRef.current = serviceFilter;
   }, [serviceFilter]);
@@ -270,28 +259,6 @@ export function SpatialMap3D({
   }, [autoFollow]);
   useEffect(() => {
     liveGpsOverrideRef.current = liveGpsOverride;
-    const selId = selectedBusIdRef.current;
-    if (selId) {
-      const selBus = busesRef.current.find((b) => b.id === selId);
-      if (selBus) {
-        if (liveGpsOverride && liveGpsOverride.busId === selBus.id) {
-          selBus.dataSource = "live_gps";
-          selBus.crowdContributors = liveGpsOverride.contributors;
-          selBus.isStalled = liveGpsOverride.isStalled;
-          if (liveGpsOverride.isStalled) {
-            selBus.speedKmh = 2.5;
-            selBus.motionStatus = "Tertahan lalu lintas";
-            selBus.delayMinutes = Math.max(selBus.delayMinutes, 4);
-          }
-        } else {
-          selBus.dataSource = "schedule";
-          selBus.crowdContributors = 0;
-          selBus.isStalled = false;
-        }
-        onTelemetryUpdateRef.current(buildTelemetrySnapshot(selBus));
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveGpsOverride]);
   useEffect(() => {
     crewBroadcastsRef.current = crewBroadcasts;
@@ -311,85 +278,10 @@ export function SpatialMap3D({
     onTelemetryUpdateRef.current = onTelemetryUpdate;
   }, [onSelectBus, onSelectCorridor, onTelemetryUpdate]);
 
-  // Precompute PP-validated polylines & cumulative distances
-  const preparedMap = useMemo(() => {
-    const result = new Map<string, PreparedCorridor>();
-    for (const corridor of corridors) {
-      const { outbound, inbound } = ensureOppositeDirections(
-        corridor.outboundCoordinates,
-        corridor.inboundCoordinates
-      );
-      const outCum = buildCumulativeDistances(outbound);
-      const inCum = buildCumulativeDistances(inbound);
-      const outLen = outCum.length > 0 ? outCum[outCum.length - 1] : 1;
-      const inLen = inCum.length > 0 ? inCum[inCum.length - 1] : 1;
-      const laneOffsetMeters = corridor.isDualTrackGeometry ? 0 : 3;
-
-      // Compute monotonic stop distances along outbound & inbound polylines so loop/PP routes never jump backward
-      const computeMonotonicStopDists = (
-        stopsList: TjCorridor["stops"],
-        poly: LngLat[],
-        cum: number[],
-        totalLen: number
-      ): number[] => {
-        if (stopsList.length === 0) return [];
-        const dists: number[] = [];
-        let cursorIdx = 0;
-        for (let s = 0; s < stopsList.length; s++) {
-          const target = stopsList[s].coordinate;
-          // Search forward from cursorIdx first
-          let bestIdx = cursorIdx;
-          let bestDist = Infinity;
-          for (let k = cursorIdx; k < poly.length; k++) {
-            const dx = poly[k][0] - target[0];
-            const dy = poly[k][1] - target[1];
-            const dSq = dx * dx + dy * dy;
-            if (dSq < bestDist) {
-              bestDist = dSq;
-              bestIdx = k;
-            }
-          }
-          // Fallback to full search only if cursor overshot
-          if (bestDist > 0.0004) {
-            bestIdx = findClosestVertexIndex(poly, target);
-          }
-          cursorIdx = Math.max(cursorIdx, bestIdx);
-          const rawDist = cum[bestIdx] ?? (s / Math.max(1, stopsList.length - 1)) * totalLen;
-          const prevDist = dists.length > 0 ? dists[dists.length - 1] : -1;
-          dists.push(Math.max(prevDist + 10, Math.min(totalLen, rawDist)));
-        }
-        return dists;
-      };
-
-      const outStopDistances = computeMonotonicStopDists(
-        corridor.stops,
-        outbound,
-        outCum,
-        outLen
-      );
-      const inStops = [...corridor.stops].reverse();
-      const inStopDistances = computeMonotonicStopDists(
-        inStops,
-        inbound,
-        inCum,
-        inLen
-      );
-
-      result.set(corridor.code, {
-        corridor,
-        outbound,
-        inbound,
-        outCum,
-        inCum,
-        outLen,
-        inLen,
-        laneOffsetMeters,
-        outStopDistances,
-        inStopDistances,
-      });
-    }
-    return result;
-  }, [corridors]);
+  const preparedMap = useMemo(
+    () => new Map(corridors.map((c) => [c.code, prepareCorridor(c)])),
+    [corridors],
+  );
 
   const preparedMapRef = useRef(preparedMap);
   useEffect(() => {
@@ -398,6 +290,7 @@ export function SpatialMap3D({
 
   // Deterministic initial fleet stored in ref (zero React state thrashing)
   const busesRef = useRef<SimulatedBus[]>([]);
+  const fleetsByCode = useRef(new Map<string, SimulatedBus[]>());
   const busMarkersRef = useRef<
     Map<
       string,
@@ -416,16 +309,20 @@ export function SpatialMap3D({
   const ensureFleetForCorridor = (code: string) => {
     const prep = preparedMapRef.current.get(code);
     if (!prep) return;
-    const alreadyExists = busesRef.current.some((b) => b.corridorCode === code);
-    if (alreadyExists) return;
+    if (fleetsByCode.current.has(code)) return;
+    const fleet: SimulatedBus[] = [];
 
     const clean = code.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
     const fleetCodes =
       FLEET_CODES_BY_CORRIDOR[code] ??
-      Array.from({ length: Math.max(4, prep.corridor.activeFleetCount) }, (_, i) =>
-        `TJ-${clean}${String(i + 1).padStart(2, "0")}`
+      Array.from(
+        { length: Math.max(4, prep.corridor.activeFleetCount) },
+        (_, i) => `TJ-${clean}${String(i + 1).padStart(2, "0")}`,
       );
-    const half = Math.ceil(fleetCodes.length / 2);
+    const half =
+      prep.inbound.length > 1
+        ? Math.ceil(fleetCodes.length / 2)
+        : fleetCodes.length;
 
     fleetCodes.forEach((busCode, idx) => {
       const isOutbound = idx < half;
@@ -435,9 +332,10 @@ export function SpatialMap3D({
       const totalLen = isOutbound ? prep.outLen : prep.inLen;
       const spacing = Math.max(
         MIN_HEADWAY_METERS + 120,
-        totalLen / Math.max(1, dirCount)
+        totalLen / Math.max(1, dirCount),
       );
-      const startDist = (dirIdx * spacing + 350) % Math.max(100, totalLen - 100);
+      const startDist =
+        (dirIdx * spacing + 350) % Math.max(100, totalLen - 100);
       const coords = isOutbound ? prep.outbound : prep.inbound;
       const cum = isOutbound ? prep.outCum : prep.inCum;
       const sampled = samplePolylineAtDistance(
@@ -445,14 +343,14 @@ export function SpatialMap3D({
         cum,
         startDist,
         18,
-        prep.laneOffsetMeters
+        prep.laneOffsetMeters,
       );
       const baseSpeed =
         prep.corridor.serviceType === "BRT Utama"
           ? 28 + ((idx * 3) % 8)
           : 22 + ((idx * 3) % 7);
 
-      busesRef.current.push({
+      fleet.push({
         id: `bus-${code}-${busCode}`,
         busCode,
         corridorCode: code,
@@ -462,26 +360,23 @@ export function SpatialMap3D({
         baseSpeedKmh: baseSpeed,
         bearing: sampled.bearing,
         coordinate: sampled.coordinate,
-        dataSource: "schedule",
+        dataSource: "simulation",
         crowdContributors: 0,
-        delayMinutes: code === "1" && idx === 0 ? 5 : 0,
+        delayMinutes: 0,
         motionStatus: "Melaju stabil",
         isStalled: false,
         dwellRemainingSec: 0,
         lastStoppedIndex: -1,
       });
     });
+    fleetsByCode.current.set(code, fleet);
+    busesRef.current.push(...fleet);
   };
 
-  // Initialize deterministic buses for core corridors once (other GTFS corridors spawn lazily on selection)
-  if (busesRef.current.length === 0) {
+  useEffect(() => {
     for (const code of ["1", "6A", "6B", "9", "13", "B25"]) {
       ensureFleetForCorridor(code);
     }
-  }
-
-  // Lazily ensure fleet exists whenever a user selects any of the 241 GTFS corridors
-  useEffect(() => {
     if (selectedCorridorCode) {
       ensureFleetForCorridor(selectedCorridorCode);
     }
@@ -489,86 +384,21 @@ export function SpatialMap3D({
   }, [selectedCorridorCode, preparedMap]);
 
   // Helper to build BusTelemetrySnapshot for selectedBusId (called every 500ms)
-  const buildTelemetrySnapshot = (bus: SimulatedBus): BusTelemetrySnapshot | null => {
+  const buildTelemetrySnapshot = (
+    bus: SimulatedBus,
+  ): BusTelemetrySnapshot | null => {
     const prep = preparedMapRef.current.get(bus.corridorCode);
     if (!prep) return null;
 
-    const isOut = bus.direction === "outbound";
-    const orderedStops = isOut
-      ? prep.corridor.stops
-      : [...prep.corridor.stops].reverse();
-    const stopDists = isOut ? prep.outStopDistances : prep.inStopDistances;
-    const totalLen = isOut ? prep.outLen : prep.inLen;
-
-    let prevIdx = 0;
-    for (let i = 0; i < stopDists.length; i++) {
-      if (stopDists[i] <= bus.distanceMeters) {
-        prevIdx = i;
-      }
-    }
-    // Always keep two distinct consecutive stops (never prevStop === nextStop)
-    if (orderedStops.length >= 2 && prevIdx >= orderedStops.length - 1) {
-      prevIdx = orderedStops.length - 2;
-    }
-    const nextIdx = Math.min(orderedStops.length - 1, prevIdx + 1);
-    const prevStop = orderedStops[prevIdx];
-    const nextStop = orderedStops[nextIdx];
-
-    const segStart = stopDists[prevIdx] ?? 0;
-    const segEnd = Math.max(segStart + 50, stopDists[nextIdx] ?? totalLen);
-    const segmentProgress = Math.max(
-      0,
-      Math.min(1, (bus.distanceMeters - segStart) / (segEnd - segStart))
+    const snapshot = telemetryForBus(
+      bus,
+      prep,
+      crewBroadcastsRef.current[bus.id] ?? null,
+      Date.now(),
     );
-    const remainingMeters = Math.max(0, segEnd - bus.distanceMeters);
-    const remainingKm = Math.round((remainingMeters / 1000) * 100) / 100;
-    const effectiveSpeed = Math.max(6, bus.speedKmh > 0 ? bus.speedKmh : bus.baseSpeedKmh);
-    const nextStopEtaMinutes =
-      bus.motionStatus === "Berhenti di halte"
-        ? 0
-        : Math.max(1, Math.round((remainingMeters / 1000 / effectiveSpeed) * 60));
-
-    const prevClockMin = BASE_CLOCK_MINUTES + prevIdx * 4;
-    const nextClockMin = prevClockMin + nextStopEtaMinutes;
-    const depClockMin = BASE_CLOCK_MINUTES;
-    const arrClockMin =
-      BASE_CLOCK_MINUTES + orderedStops.length * 4 + bus.delayMinutes;
-
-    const directionLabel = isOut
-      ? `${prep.corridor.origin} · → ${prep.corridor.destination}`
-      : `${prep.corridor.destination} · → ${prep.corridor.origin}`;
-
-    const crewInfo = crewBroadcastsRef.current[bus.id] ?? null;
-
-    return {
-      id: bus.id,
-      busCode: bus.busCode,
-      corridorCode: bus.corridorCode,
-      direction: bus.direction,
-      directionLabel,
-      speedKmh: Math.round(bus.speedKmh),
-      motionStatus: bus.motionStatus,
-      dataSource: bus.dataSource,
-      crowdContributors: bus.crowdContributors,
-      delayMinutes: bus.delayMinutes,
-      prevStopName: prevStop.name,
-      prevStopTime: formatWibClock(prevClockMin),
-      nextStopName: nextStop.name,
-      nextStopEtaTime: formatWibClock(nextClockMin),
-      nextStopEtaMinutes,
-      remainingKm,
-      segmentProgress,
-      departureTime: formatWibClock(depClockMin),
-      arrivalTime: formatWibClock(arrClockMin),
-      currentStopIndex: prevIdx,
-      orderedStops,
-      distanceMeters: bus.distanceMeters,
-      totalRouteMeters: totalLen,
-      coordinate: bus.coordinate,
-      isStalled: bus.isStalled,
-      operationalStatus: crewInfo?.status ?? "operating",
-      crewBroadcast: crewInfo,
-    };
+    if (bus.dataSource === "live_gps")
+      snapshot.fixTimestamp = liveGpsOverrideRef.current?.timestamp;
+    return snapshot;
   };
 
   // Initialize MapLibre instance + 60fps animation loop
@@ -589,6 +419,9 @@ export function SpatialMap3D({
 
     mapRef.current = map;
 
+    let fleetLayer: ReturnType<typeof import("./busFleetLayer").attachFleetLayer> | undefined;
+    let requestedModels = false;
+    let disposed = false;
     let rafId = 0;
     let lastTime = performance.now();
     let lastTelemetrySync = 0;
@@ -622,35 +455,17 @@ export function SpatialMap3D({
       setMapLoaded(true);
 
       try {
-        // Style basemap into 3D White-Clay Monochrome
         const styleLayers = map.getStyle().layers ?? [];
-        for (const layer of styleLayers) {
-          if (layer.type === "background") {
-            map.setPaintProperty(layer.id, "background-color", "#F4F4F5");
-          } else if (
-            layer.type === "fill" &&
-            (layer.id.includes("water") || layer.id.includes("river"))
-          ) {
-            map.setPaintProperty(layer.id, "fill-color", "#E4E4E7");
-          } else if (
-            layer.type === "fill" &&
-            (layer.id.includes("park") ||
-              layer.id.includes("landuse") ||
-              layer.id.includes("landcover"))
-          ) {
-            map.setPaintProperty(layer.id, "fill-color", "#ECECEE");
-          }
-        }
+        tintBaseMap(map, styleLayers);
 
-        // Add 3D White-Clay Building Extrusions if vector source exists
         const sources = map.getStyle().sources ?? {};
         const vectorSourceId = Object.keys(sources).find(
-          (k) => sources[k].type === "vector"
+          (k) => sources[k].type === "vector",
         );
         if (vectorSourceId && !map.getLayer("tj-3d-buildings")) {
           const labelLayer = styleLayers.find(
             (l: maplibregl.LayerSpecification) =>
-              l.type === "symbol" && l.layout && "text-field" in l.layout
+              l.type === "symbol" && l.layout && "text-field" in l.layout,
           );
           map.addLayer(
             {
@@ -660,7 +475,7 @@ export function SpatialMap3D({
               type: "fill-extrusion",
               minzoom: 13.5,
               paint: {
-                "fill-extrusion-color": "#FFFFFF",
+                "fill-extrusion-color": ["interpolate", ["linear"], ["zoom"], 13.5, "#e0e8f1", 17, "#fbfaf7"],
                 "fill-extrusion-height": [
                   "coalesce",
                   ["get", "render_height"],
@@ -672,10 +487,10 @@ export function SpatialMap3D({
                   ["get", "render_min_height"],
                   0,
                 ],
-                "fill-extrusion-opacity": 0.85,
+                "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 13.5, 0, 15.5, 0.78],
               },
             },
-            labelLayer?.id
+            labelLayer?.id,
           );
         }
 
@@ -743,7 +558,7 @@ export function SpatialMap3D({
           layout: { "line-join": "round", "line-cap": "round" },
           paint: {
             "line-color": "#FFFFFF",
-            "line-width": 9.5,
+            "line-width": ["interpolate", ["linear"], ["zoom"], 11, 6, 16, 12],
             "line-opacity": 0.98,
           },
         });
@@ -754,10 +569,12 @@ export function SpatialMap3D({
           layout: { "line-join": "round", "line-cap": "round" },
           paint: {
             "line-color": ["coalesce", ["get", "color"], "#09090B"],
-            "line-width": 5.5,
+            "line-width": ["interpolate", ["linear"], ["zoom"], 11, 3.5, 16, 7.5],
             "line-opacity": 1,
           },
         });
+
+        addDirectionArrows(map);
 
         // Interactive corridor click & hover
         map.on("mouseenter", "tj-corridors-line", () => {
@@ -766,15 +583,19 @@ export function SpatialMap3D({
         map.on("mouseleave", "tj-corridors-line", () => {
           map.getCanvas().style.cursor = "";
         });
-        map.on("click", "tj-corridors-line", (e: maplibregl.MapLayerMouseEvent) => {
-          // Ignore corridor line clicks right after clicking a bus marker sitting on top of the line
-          if (performance.now() - lastBusClickTsRef.current < 350) return;
-          const feature = e.features?.[0];
-          const code = feature?.properties?.code as string | undefined;
-          if (code) {
-            onSelectCorridorRef.current(code);
-          }
-        });
+        map.on(
+          "click",
+          "tj-corridors-line",
+          (e: maplibregl.MapLayerMouseEvent) => {
+            // Ignore corridor line clicks right after clicking a bus marker sitting on top of the line
+            if (performance.now() - lastBusClickTsRef.current < 350) return;
+            const feature = e.features?.[0];
+            const code = feature?.properties?.code as string | undefined;
+            if (code) {
+              onSelectCorridorRef.current(code);
+            }
+          },
+        );
 
         // Stops source (for active corridor)
         map.addSource("tj-stops", {
@@ -786,10 +607,27 @@ export function SpatialMap3D({
           type: "circle",
           source: "tj-stops",
           paint: {
-            "circle-radius": 5,
+            "circle-radius": ["case", ["get", "terminal"], 7, 4.5],
             "circle-color": "#FFFFFF",
             "circle-stroke-color": "#09090B",
             "circle-stroke-width": 2.2,
+          },
+        });
+
+        addStopNames(map, styleLayers);
+
+        map.addSource("tj-walks", {
+          type: "geojson",
+          data: { type: "FeatureCollection", features: [] },
+        });
+        map.addLayer({
+          id: "tj-walks-line",
+          type: "line",
+          source: "tj-walks",
+          paint: {
+            "line-color": "#475569",
+            "line-width": 3,
+            "line-dasharray": [1, 1.5],
           },
         });
 
@@ -853,6 +691,8 @@ export function SpatialMap3D({
       }
 
       // Start single 60fps animation loop
+      let lastFix: LiveGpsOverride | null = null;
+      let snapped: ReturnType<typeof snapCoordinateToRoute> | null = null;
       const tick = (now: number) => {
         const dt = Math.min((now - lastTime) / 1000, 0.1);
         lastTime = now;
@@ -873,7 +713,20 @@ export function SpatialMap3D({
         const selBusId = selectedBusIdRef.current;
         const allFleet = showAllFleetRef.current;
         const gpsOverride = liveGpsOverrideRef.current;
-        const shouldShowBuses = zoom >= BUS_VISIBLE_MIN_ZOOM && (Boolean(activeCode) || allFleet || Boolean(selBusId));
+        const shouldShowBuses =
+          zoom >= BUS_VISIBLE_MIN_ZOOM &&
+          (Boolean(activeCode) || allFleet || Boolean(selBusId));
+
+        const useModels = shouldShowBuses && zoom >= 14.5 && map.getPitch() > 10;
+        if (useModels && !requestedModels) {
+          requestedModels = true;
+          import("./busFleetLayer").then(({ attachFleetLayer }) => {
+            if (!disposed) fleetLayer = attachFleetLayer(map);
+          }).catch(() => {
+            // Keep the clickable 2D marker when the optional renderer is unavailable.
+          });
+        }
+        fleetLayer?.begin();
 
         // Group same-corridor same-direction buses for MIN_HEADWAY_METERS spacing
         const buses = busesRef.current;
@@ -887,30 +740,37 @@ export function SpatialMap3D({
           const cum = isOut ? prep.outCum : prep.inCum;
           const totalLen = isOut ? prep.outLen : prep.inLen;
 
-          const hasLiveOverride = gpsOverride && gpsOverride.busId === bus.id;
-
-          if (hasLiveOverride) {
-            bus.dataSource = "live_gps";
-            bus.crowdContributors = gpsOverride.contributors;
-            bus.isStalled = gpsOverride.isStalled;
-            if (gpsOverride.mode === "real" && gpsOverride.userCoord) {
-              const snapped = snapCoordinateToRoute(
-                gpsOverride.userCoord,
-                coords,
-                cum
-              );
-              bus.distanceMeters = snapped.distanceMeters;
-            }
-          } else {
-            bus.dataSource = "schedule";
-            bus.crowdContributors = 0;
-            bus.isStalled = false;
+          const fix =
+            gpsOverride?.busId === bus.id && selBusId === bus.id
+              ? gpsOverride
+              : null;
+          if (fix && fix !== lastFix) {
+            lastFix = fix;
+            snapped =
+              fix.mode === "real" && fix.userCoord
+                ? snapCoordinateToRoute(fix.userCoord, coords, cum)
+                : null;
           }
+          const live =
+            fix?.mode === "real" &&
+            snapped &&
+            hasLiveFix(snapped.offsetMeters, fix.timestamp ?? 0, Date.now());
+          bus.dataSource = live
+            ? "live_gps"
+            : fix?.mode === "demo"
+              ? "demo"
+              : "simulation";
+          bus.crowdContributors = live ? 1 : 0;
+          bus.isStalled = fix?.mode === "demo" && fix.isStalled;
 
           // Realistic per-halte stop & dwell behavior + Official Crew Status Override (BBM / EV / Break / Trouble)
           const crewInfo = crewBroadcastsRef.current[bus.id];
-          const hasCrewHold = Boolean(crewInfo && crewInfo.status !== "operating");
-          const stopDists = isOut ? prep.outStopDistances : prep.inStopDistances;
+          const hasCrewHold = Boolean(
+            crewInfo && crewInfo.status !== "operating",
+          );
+          const stopDists = isOut
+            ? prep.outStopDistances
+            : prep.inStopDistances;
           let targetSpeedKmh = bus.baseSpeedKmh;
           let isDwellingAtStop = false;
 
@@ -932,7 +792,11 @@ export function SpatialMap3D({
             let upcomingStopIdx = -1;
             for (let s = 0; s < stopDists.length; s++) {
               const diff = stopDists[s] - bus.distanceMeters;
-              if (diff >= -12 && diff < distToUpcomingStop && s !== bus.lastStoppedIndex) {
+              if (
+                diff >= -12 &&
+                diff < distToUpcomingStop &&
+                s !== bus.lastStoppedIndex
+              ) {
                 distToUpcomingStop = diff;
                 upcomingStopIdx = s;
               }
@@ -955,16 +819,20 @@ export function SpatialMap3D({
 
           // Enforce MIN_HEADWAY_METERS against any bus ahead on same corridor & direction
           if (!isDwellingAtStop) {
-            for (let j = 0; j < buses.length; j++) {
-              if (i === j) continue;
-              const other = buses[j];
+            for (const other of fleetsByCode.current.get(bus.corridorCode) ??
+              []) {
+              if (other === bus) continue;
               if (
                 other.corridorCode === bus.corridorCode &&
                 other.direction === bus.direction
               ) {
                 const gap = other.distanceMeters - bus.distanceMeters;
                 if (gap > 0 && gap < MIN_HEADWAY_METERS) {
-                  targetSpeedKmh = Math.min(targetSpeedKmh, other.speedKmh * 0.5, 8);
+                  targetSpeedKmh = Math.min(
+                    targetSpeedKmh,
+                    other.speedKmh * 0.5,
+                    8,
+                  );
                 }
               }
             }
@@ -979,12 +847,16 @@ export function SpatialMap3D({
 
           let motionStatus: BusMotionStatus = "Melaju stabil";
           if (hasCrewHold && crewInfo) {
-            motionStatus = OPERATIONAL_STATUS_META[crewInfo.status].motionStatus;
+            motionStatus =
+              OPERATIONAL_STATUS_META[crewInfo.status].motionStatus;
           } else if (isDwellingAtStop) {
             motionStatus = "Berhenti di halte";
           } else if (bus.isStalled || isBusStalled(bus.speedKmh)) {
             motionStatus = "Tertahan lalu lintas";
-          } else if (bus.speedKmh < bus.baseSpeedKmh * 0.72 && bus.speedKmh < prevSpeed) {
+          } else if (
+            bus.speedKmh < bus.baseSpeedKmh * 0.72 &&
+            bus.speedKmh < prevSpeed
+          ) {
             motionStatus = "Mendekati halte";
           } else if (bus.speedKmh > prevSpeed + 0.08) {
             motionStatus = "Menambah kecepatan";
@@ -994,18 +866,21 @@ export function SpatialMap3D({
             bus.baseSpeedKmh,
             isDwellingAtStop ? bus.baseSpeedKmh : bus.speedKmh,
             bus.isStalled,
-            bus.corridorCode === "1" && bus.busCode === "TJ-0412" ? 5 : 0
+            0,
           );
 
           // Advance distanceMeters only when moving
           if (!isDwellingAtStop) {
             const metersPerSec = (bus.speedKmh * 1000) / 3600;
-            bus.distanceMeters += metersPerSec * dt * 2.2;
+            bus.distanceMeters += metersPerSec * dt;
           }
 
           // Smooth turnaround at route terminus (outbound <-> inbound, distanceMeters = 0)
-          if (bus.distanceMeters >= totalLen) {
-            bus.direction = isOut ? "inbound" : "outbound";
+          if (live && snapped) {
+            bus.distanceMeters = snapped.distanceMeters;
+          } else if (bus.distanceMeters >= totalLen) {
+            bus.direction =
+              isOut && prep.inbound.length > 1 ? "inbound" : "outbound";
             bus.distanceMeters = 0;
             bus.lastStoppedIndex = -1;
             bus.dwellRemainingSec = 4.0;
@@ -1019,11 +894,15 @@ export function SpatialMap3D({
             nextCum,
             bus.distanceMeters,
             18,
-            prep.laneOffsetMeters
+            prep.laneOffsetMeters,
           );
 
           bus.coordinate = sampled.coordinate;
-          bus.bearing = interpolateAngle(bus.bearing, sampled.bearing, Math.min(1, dt * 8));
+          bus.bearing = interpolateAngle(
+            bus.bearing,
+            sampled.bearing,
+            Math.min(1, dt * 8),
+          );
 
           // Route-triggered activation + Zoom LOD + Viewport Culling
           const activeServiceFilter = serviceFilterRef.current;
@@ -1035,7 +914,8 @@ export function SpatialMap3D({
                 : prep.corridor.serviceType === activeServiceFilter;
           const matchesFilter =
             (allFleet && matchesServiceFilter) ||
-            bus.corridorCode === activeCode ||
+            (bus.corridorCode === activeCode &&
+              bus.direction === selectionRef.current) ||
             bus.id === selBusId;
           const inViewport =
             bus.coordinate[0] >= minLng &&
@@ -1051,7 +931,7 @@ export function SpatialMap3D({
               const { root, body, ring, badge } = createBusMarkerElement(
                 bus.corridorCode,
                 prep.corridor.color,
-                prep.corridor.textColor
+                prep.corridor.textColor,
               );
               const stopCanvasEvent = (ev: Event) => {
                 ev.stopPropagation();
@@ -1070,7 +950,13 @@ export function SpatialMap3D({
               })
                 .setLngLat(bus.coordinate)
                 .addTo(map);
-              busMarkersRef.current.set(bus.id, { marker, root, body, ring, badge });
+              busMarkersRef.current.set(bus.id, {
+                marker,
+                root,
+                body,
+                ring,
+                badge,
+              });
             }
 
             const entry = busMarkersRef.current.get(bus.id)!;
@@ -1080,7 +966,8 @@ export function SpatialMap3D({
 
             // Reflect Official Crew Broadcast tag on marker badge (e.g., "1 · CAS EV", "1 · BBM", "1 · BREAK", "1 · TROUBLE")
             if (hasCrewHold && crewInfo) {
-              const shortTag = OPERATIONAL_STATUS_META[crewInfo.status].shortTag;
+              const shortTag =
+                OPERATIONAL_STATUS_META[crewInfo.status].shortTag;
               const nextLabel = shortTag
                 ? `${bus.corridorCode} · ${shortTag}`
                 : bus.corridorCode;
@@ -1096,6 +983,9 @@ export function SpatialMap3D({
             }
 
             const isSelected = bus.id === selBusId;
+            const modeled = useModels && fleetLayer?.add(bus, prep.corridor.serviceType, isSelected);
+            entry.body.style.visibility = modeled ? "hidden" : "visible";
+            entry.badge.style.top = modeled ? (isSelected ? "-35px" : "-21px") : "";
             entry.root.style.zIndex = isSelected ? "20" : "10";
             if (isSelected) {
               entry.ring.classList.remove("hidden");
@@ -1107,6 +997,8 @@ export function SpatialMap3D({
             busMarkersRef.current.delete(bus.id);
           }
         }
+
+        fleetLayer?.end();
 
         // Sync telemetry to React state ONLY every 500ms for selectedBusId
         if (selBusId && now - lastTelemetrySync >= 500) {
@@ -1132,6 +1024,7 @@ export function SpatialMap3D({
     });
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(rafId);
       isMapLoadedRef.current = false;
       setMapLoaded(false);
@@ -1158,7 +1051,7 @@ export function SpatialMap3D({
         map.setLayoutProperty(
           "tj-3d-buildings",
           "visibility",
-          show3DBuildings ? "visible" : "none"
+          show3DBuildings ? "visible" : "none",
         );
       }
       map.easeTo({
@@ -1271,20 +1164,11 @@ export function SpatialMap3D({
                     name: activeCorridor.name,
                     color: activeCorridor.color,
                   },
-                  geometry:
-                    activeCorridor.isDualTrackGeometry &&
-                    activeCorridor.inboundCoordinates.length >= 2
-                      ? {
-                          type: "MultiLineString" as const,
-                          coordinates: [
-                            activeCorridor.outboundCoordinates,
-                            activeCorridor.inboundCoordinates,
-                          ],
-                        }
-                      : {
-                          type: "LineString" as const,
-                          coordinates: activeCorridor.outboundCoordinates,
-                        },
+                  geometry: {
+                    type: "LineString" as const,
+                    coordinates: selectTrip(activeCorridor, tripSelection)
+                      .coordinates,
+                  },
                 },
               ]
             : [],
@@ -1293,12 +1177,12 @@ export function SpatialMap3D({
 
       if (map.getLayer("tj-stops-circle")) {
         const activeCorridor = corridors.find(
-          (c) => c.code === selectedCorridorCode
+          (c) => c.code === selectedCorridorCode,
         );
         map.setPaintProperty(
           "tj-stops-circle",
           "circle-stroke-color",
-          activeCorridor?.color ?? "#09090B"
+          activeCorridor?.color ?? "#09090B",
         );
       }
 
@@ -1307,12 +1191,12 @@ export function SpatialMap3D({
         | undefined;
       if (stopsSource) {
         const activeCorridor = corridors.find(
-          (c) => c.code === selectedCorridorCode
+          (c) => c.code === selectedCorridorCode,
         );
-        const features = activeCorridor
-          ? activeCorridor.stops.map((s) => ({
+        const features = activeCorridor && !activeItinerary
+          ? selectTrip(activeCorridor, tripSelection).stops.map((s, index, sequence) => ({
               type: "Feature" as const,
-              properties: { name: s.name },
+              properties: { name: s.name, terminal: index === 0 || index === sequence.length - 1 },
               geometry: { type: "Point" as const, coordinates: s.coordinate },
             }))
           : [];
@@ -1322,11 +1206,11 @@ export function SpatialMap3D({
       // Fly to selected corridor when selected (and no active itinerary overriding)
       if (selectedCorridorCode && !activeItinerary && !selectedBusId) {
         const activeCorridor = corridors.find(
-          (c) => c.code === selectedCorridorCode
+          (c) => c.code === selectedCorridorCode,
         );
         if (activeCorridor && activeCorridor.stops.length > 0) {
-          const midStop =
-            activeCorridor.stops[Math.floor(activeCorridor.stops.length / 2)];
+          const sequence = selectTrip(activeCorridor, tripSelection).stops;
+          const midStop = sequence[Math.floor(sequence.length / 2)];
           map.flyTo({
             center: midStop.coordinate,
             zoom: 15.0,
@@ -1342,6 +1226,7 @@ export function SpatialMap3D({
     mapLoaded,
     serviceFilter,
     selectedCorridorCode,
+    tripSelection,
     activeItinerary,
     selectedBusId,
     corridors,
@@ -1356,7 +1241,7 @@ export function SpatialMap3D({
     incidentMarkersRef.current = [];
 
     const activeIncidents = threads.filter(
-      (t) => t.category === "incident" && t.status === "active" && t.coordinate
+      (t) => t.category === "incident" && t.status === "active" && t.coordinate,
     );
 
     for (const inc of activeIncidents) {
@@ -1389,6 +1274,33 @@ export function SpatialMap3D({
         | maplibregl.GeoJSONSource
         | undefined;
 
+      const walkSource = map.getSource("tj-walks") as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      const walks = activeItinerary
+        ? [
+            activeItinerary.startWalk,
+            ...activeItinerary.transfers.map((t) => t.walk),
+            activeItinerary.endWalk,
+          ]
+        : [];
+      walkSource?.setData({
+        type: "FeatureCollection",
+        features: walks.flatMap((walk) =>
+          walk
+            ? [
+                {
+                  type: "Feature" as const,
+                  properties: {},
+                  geometry: {
+                    type: "LineString" as const,
+                    coordinates: [walk.from, walk.to],
+                  },
+                },
+              ]
+            : [],
+        ),
+      });
       if (!activeItinerary) {
         leg1Src?.setData({ type: "FeatureCollection", features: [] });
         leg2Src?.setData({ type: "FeatureCollection", features: [] });
@@ -1428,14 +1340,17 @@ export function SpatialMap3D({
 
       // Add Origin (A), Destination (B), and Transfer markers (z-30)
       const allCoords: LngLat[] = [];
+      if (activeItinerary.startWalk)
+        allCoords.push(activeItinerary.startWalk.from);
       for (const leg of activeItinerary.legs) {
         for (const c of leg.coordinates) allCoords.push(c);
       }
 
+      if (activeItinerary.endWalk) allCoords.push(activeItinerary.endWalk.to);
       if (allCoords.length >= 2) {
         const startEl = createTransitEndpointElement(
           "A",
-          activeItinerary.originName
+          activeItinerary.originName,
         );
         const startMarker = new maplibregl.Marker({
           element: startEl,
@@ -1447,7 +1362,7 @@ export function SpatialMap3D({
 
         const endEl = createTransitEndpointElement(
           "B",
-          activeItinerary.destinationName
+          activeItinerary.destinationName,
         );
         const endMarker = new maplibregl.Marker({
           element: endEl,
@@ -1537,7 +1452,7 @@ export function SpatialMap3D({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedBusId, recenterBusSeq]);
+  }, [selectedBusId, recenterBusSeq, preparedMap]);
 
   const handleZoomIn = () => mapRef.current?.zoomIn({ duration: 250 });
   const handleZoomOut = () => mapRef.current?.zoomOut({ duration: 250 });
@@ -1561,6 +1476,11 @@ export function SpatialMap3D({
 
       {/* Top-Left Contextual Pills (Back from Bus / Active Corridor / Active Detour) */}
       <div className="fixed left-3.5 md:left-[476px] top-[72px] md:top-5 z-20 flex flex-wrap items-center gap-2 pointer-events-none">
+        {(showAllFleet || selectedCorridorCode) && !selectedBusId && (
+          <span className="glass-surface px-3 py-1.5 rounded-full text-xs font-bold text-slate-800">
+            Simulasi armada
+          </span>
+        )}
         {selectedBusId && (
           <button
             type="button"
@@ -1579,7 +1499,7 @@ export function SpatialMap3D({
               setAutoFollow(true);
               autoFollowRef.current = true;
               const selBus = busesRef.current.find(
-                (b) => b.id === selectedBusId
+                (b) => b.id === selectedBusId,
               );
               if (selBus && mapRef.current) {
                 mapRef.current.flyTo({
@@ -1628,7 +1548,8 @@ export function SpatialMap3D({
           >
             <Layers className="w-3.5 h-3.5" />
             <span>
-              Rute Transit ({activeItinerary.legs.map((l) => l.corridorCode).join(" → ")})
+              Rute Transit (
+              {activeItinerary.legs.map((l) => l.corridorCode).join(" → ")})
             </span>
             <X className="w-3.5 h-3.5 text-zinc-400" />
           </button>

@@ -384,6 +384,8 @@ export class WeaveAudioEngine {
       try {
         this.engineOsc.stop();
         this.engineOsc.disconnect();
+        this.engineFilter?.disconnect();
+        this.engineGain?.disconnect();
       } catch {
         // ignore
       }

@@ -101,7 +101,7 @@ export function loadCrewBroadcasts(): Record<string, BusCrewBroadcast> {
 }
 
 export function saveCrewBroadcasts(
-  map: Record<string, BusCrewBroadcast>
+  map: Record<string, BusCrewBroadcast>,
 ): void {
   if (typeof window === "undefined") return;
   try {
@@ -112,32 +112,21 @@ export function saveCrewBroadcasts(
   }
 }
 
-async function syncCrewBroadcastToFirestore(
-  broadcast: BusCrewBroadcast
-): Promise<void> {
+async function persistBroadcast(
+  busId: string,
+  broadcast?: BusCrewBroadcast,
+): Promise<boolean> {
   const db = getFirebaseDb();
-  if (!db) return;
+  if (!db) return false;
   try {
-    await ensureAnonymousAuth();
-    const ref = doc(db, CREW_COLLECTION, broadcast.busId);
-    if (broadcast.status === "operating") {
-      await deleteDoc(ref);
-    } else {
-      await setDoc(ref, stripUndefined(broadcast), { merge: true });
-    }
+    if (!(await ensureAnonymousAuth())) return false;
+    const ref = doc(db, CREW_COLLECTION, busId);
+    if (!broadcast || broadcast.status === "operating") await deleteDoc(ref);
+    else await setDoc(ref, stripUndefined(broadcast));
+    return true;
   } catch (err) {
-    console.warn("[TJ Pulse Firestore] syncCrewBroadcast failed:", err);
-  }
-}
-
-async function deleteCrewBroadcastFromFirestore(busId: string): Promise<void> {
-  const db = getFirebaseDb();
-  if (!db) return;
-  try {
-    await ensureAnonymousAuth();
-    await deleteDoc(doc(db, CREW_COLLECTION, busId));
-  } catch (err) {
-    console.warn("[TJ Pulse Firestore] deleteCrewBroadcast failed:", err);
+    console.warn("[TJ Pulse Firestore] Gagal menyimpan status", err);
+    return false;
   }
 }
 
@@ -145,7 +134,7 @@ async function deleteCrewBroadcastFromFirestore(busId: string): Promise<void> {
  * Real-time Cloud Firestore listener for `crewBroadcasts` collection.
  */
 export function subscribeCrewBroadcastsRealtime(
-  onUpdate: (broadcasts: Record<string, BusCrewBroadcast>) => void
+  onUpdate: (broadcasts: Record<string, BusCrewBroadcast>) => void,
 ): () => void {
   const db = getFirebaseDb();
   if (!db) return () => {};
@@ -165,40 +154,36 @@ export function subscribeCrewBroadcastsRealtime(
       onUpdate(next);
     },
     (err) => {
-      console.warn("[TJ Pulse Firestore] crewBroadcasts listener warning:", err);
-    }
+      console.warn(
+        "[TJ Pulse Firestore] crewBroadcasts listener warning:",
+        err,
+      );
+    },
   );
 
   return unsubscribe;
 }
 
-export function setBusCrewBroadcast(
-  broadcast: BusCrewBroadcast
-): Record<string, BusCrewBroadcast> {
+export async function setBusCrewBroadcast(broadcast: BusCrewBroadcast) {
+  if (!(await persistBroadcast(broadcast.busId, broadcast))) return null;
   const current = loadCrewBroadcasts();
-  if (broadcast.status === "operating") {
-    delete current[broadcast.busId];
-  } else {
-    current[broadcast.busId] = broadcast;
-  }
+  if (broadcast.status === "operating") delete current[broadcast.busId];
+  else current[broadcast.busId] = broadcast;
   saveCrewBroadcasts(current);
-  void syncCrewBroadcastToFirestore(broadcast);
   return current;
 }
 
-export function clearBusCrewBroadcast(
-  busId: string
-): Record<string, BusCrewBroadcast> {
+export async function clearBusCrewBroadcast(busId: string) {
+  if (!(await persistBroadcast(busId))) return null;
   const current = loadCrewBroadcasts();
   delete current[busId];
   saveCrewBroadcasts(current);
-  void deleteCrewBroadcastFromFirestore(busId);
   return current;
 }
 
 export function publishCrewBroadcastThread(
   broadcast: BusCrewBroadcast,
-  stop?: TjStop
+  stop?: TjStop,
 ): SocialThread {
   const meta = OPERATIONAL_STATUS_META[broadcast.status];
   const isTrouble = broadcast.status === "trouble";
@@ -230,10 +215,11 @@ export function publishCrewBroadcastThread(
     crewRole: broadcast.crewRole,
     title: `[${meta.label}] Armada ${broadcast.busCode} Koridor ${broadcast.corridorCode}${suffix}`,
     content: broadcast.note?.trim() || meta.defaultNote,
+    createdAtMs: Date.now(),
     minutesAgo: 0,
-    echoCount: isTrouble ? 11 : 4,
-    upvotesCount: isTrouble ? 10 : 6,
-    stillHappeningCount: isTrouble ? 6 : 0,
+    echoCount: 0,
+    upvotesCount: 0,
+    stillHappeningCount: isTrouble ? 1 : 0,
     clearedCount: 0,
     status: isTrouble ? "active" : undefined,
     followUpStatus: isTrouble ? undefined : "Ditindaklanjuti",
@@ -249,7 +235,7 @@ export function publishCrewBroadcastThread(
 export function getFleetCodesForCorridor(
   corridorCode: string,
   fleetMap: Record<string, string[]>,
-  fallbackCount = 6
+  fallbackCount = 6,
 ): string[] {
   if (fleetMap[corridorCode]) return fleetMap[corridorCode];
   const clean = corridorCode.replace(/[^A-Za-z0-9]/g, "").toUpperCase();

@@ -30,9 +30,7 @@ interface TransitDetourPlannerProps {
   originHubId: string;
   destinationHubId: string;
   avoidIncidents: boolean;
-  disruptedCorridorCode?: string | null;
   itinerary: TransitItinerary | null;
-  normalItinerary?: TransitItinerary | null;
   onChangeOrigin: (stopId: string) => void;
   onChangeDestination: (stopId: string) => void;
   onSwap: () => void;
@@ -69,7 +67,7 @@ function StopSearchPicker({
 
   const selectedStop = useMemo(
     () => stops.find((s) => s.id === selectedId) ?? null,
-    [stops, selectedId]
+    [stops, selectedId],
   );
 
   // Close dropdown when clicking outside
@@ -108,17 +106,12 @@ function StopSearchPicker({
         prefixMatches.push(stop);
       } else if (nameLower.includes(q)) {
         containsMatches.push(stop);
-      } else if (stop.corridors.some((c) => c.toLowerCase() === q || c.toLowerCase().includes(q))) {
-        corridorMatches.push(stop);
-      }
-      if (
-        exactMatches.length +
-          prefixMatches.length +
-          containsMatches.length +
-          corridorMatches.length >=
-        80
+      } else if (
+        stop.corridors.some(
+          (c) => c.toLowerCase() === q || c.toLowerCase().includes(q),
+        )
       ) {
-        break;
+        corridorMatches.push(stop);
       }
     }
 
@@ -231,7 +224,8 @@ function StopSearchPicker({
                   Halte &ldquo;{query}&rdquo; tidak ditemukan
                 </p>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Coba ketik nama halte (mis. Harmoni, Pluit, Lebak Bulus, Bekasi, JIS) atau nomor koridor (mis. 13, B25, JAK).
+                  Coba ketik nama halte (mis. Harmoni, Pluit, Lebak Bulus,
+                  Bekasi, JIS) atau nomor koridor (mis. 13, B25, JAK).
                 </p>
               </div>
             ) : (
@@ -247,9 +241,7 @@ function StopSearchPicker({
                       setQuery("");
                     }}
                     className={`w-full px-3 py-2 text-left transition flex items-start justify-between gap-2 ${
-                      isSelected
-                        ? "bg-[#EEF4FF]"
-                        : "hover:bg-[#F8FAFC]"
+                      isSelected ? "bg-[#EEF4FF]" : "hover:bg-[#F8FAFC]"
                     }`}
                   >
                     <div className="min-w-0 flex-1">
@@ -315,9 +307,7 @@ export function TransitDetourPlanner({
   originHubId,
   destinationHubId,
   avoidIncidents,
-  disruptedCorridorCode,
   itinerary,
-  normalItinerary,
   onChangeOrigin,
   onChangeDestination,
   onSwap,
@@ -329,7 +319,7 @@ export function TransitDetourPlanner({
 
   const allStops = useMemo(
     () => buildTransitStopCatalog(corridors),
-    [corridors]
+    [corridors],
   );
 
   const corridorColorMap = useMemo(() => {
@@ -343,14 +333,6 @@ export function TransitDetourPlanner({
   const toggleLegStops = (idx: number) => {
     setExpandedLegs((prev) => ({ ...prev, [idx]: !prev[idx] }));
   };
-
-  const normalDiffersFromDetour = Boolean(
-    itinerary &&
-      normalItinerary &&
-      avoidIncidents &&
-      itinerary.avoidedIncidents.length > 0 &&
-      normalItinerary.id !== itinerary.id
-  );
 
   return (
     <div className="space-y-3.5 pb-6">
@@ -420,10 +402,10 @@ export function TransitDetourPlanner({
           <div className="min-w-0">
             <span className="flex items-center gap-1.5 text-xs font-bold text-[#0E3C8C]">
               <ShieldAlert className="w-3.5 h-3.5 text-[#F58220] shrink-0" />
-              Hindari Titik Kendala (Aktif)
+              Hindari titik kendala
             </span>
             <p className="text-[10px] text-slate-500 mt-0.5">
-              Otomatis memutar jika koridor utama sedang mogok/macet.
+              Cari alternatif jika ada laporan aktif di rute ini.
             </p>
           </div>
           <input
@@ -441,12 +423,12 @@ export function TransitDetourPlanner({
           <p className="text-xs font-bold text-slate-900">
             {originHubId === destinationHubId
               ? "Pilih halte asal dan tujuan yang berbeda"
-              : "Rute terhubung belum ditemukan untuk pasangan halte ini"}
+              : "Belum ditemukan rute yang melayani kedua halte hari ini"}
           </p>
           <p className="text-[11px] text-slate-500 mt-1">
             {originHubId === destinationHubId
               ? "TJari Rute akan menyusun panduan naik & pindah bus terbaik."
-              : "Coba pilih halte BRT terdekat atau matikan sementara filter kendala."}
+              : "Periksa hari layanan atau pilih halte terdekat yang lain."}
           </p>
         </div>
       ) : (
@@ -455,14 +437,14 @@ export function TransitDetourPlanner({
           <div className="rounded-2xl bg-[#0E3C8C] text-white p-4 space-y-3 shadow-md">
             <div className="flex items-start justify-between gap-2">
               <div className="space-y-1.5">
-                {itinerary.avoidedIncidents.length > 0 && avoidIncidents ? (
+                {itinerary.isDetour ? (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F58220] text-white font-mono text-[10px] font-bold">
-                    RUTE MEMUTAR AMAN
+                    RUTE ALTERNATIF
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 text-white font-mono text-[10px] font-bold">
                     <CheckCircle2 className="w-3 h-3" />
-                    REKOMENDASI TERCEPAT
+                    RUTE REKOMENDASI
                   </span>
                 )}
 
@@ -482,7 +464,9 @@ export function TransitDetourPlanner({
                           : `K${leg.corridorCode}`}
                       </span>
                       {idx < itinerary.legs.length - 1 && (
-                        <span className="text-blue-200 text-xs font-bold">→</span>
+                        <span className="text-blue-200 text-xs font-bold">
+                          →
+                        </span>
                       )}
                     </React.Fragment>
                   ))}
@@ -493,7 +477,9 @@ export function TransitDetourPlanner({
                 <div className="font-mono text-xl font-extrabold text-white leading-none flex items-center justify-end gap-1">
                   <Clock className="w-4 h-4 text-blue-200" />
                   <span>{itinerary.totalDurationMinutes}</span>
-                  <span className="text-xs font-semibold text-blue-200">mnt</span>
+                  <span className="text-xs font-semibold text-blue-200">
+                    mnt
+                  </span>
                 </div>
                 <div className="font-mono text-[11px] text-blue-200 mt-1">
                   {itinerary.transferCount === 0
@@ -504,69 +490,32 @@ export function TransitDetourPlanner({
               </div>
             </div>
 
-            {/* Plain-Language "Kenapa Muter?" Box */}
-            {avoidIncidents && itinerary.avoidedIncidents.length > 0 && (
-              <div className="rounded-xl bg-white/12 border border-white/20 p-2.5 space-y-1 text-[11px]">
-                <div className="flex items-center gap-1.5 font-bold text-[#FFD19E]">
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {disruptedCorridorCode
-                      ? `Pengguna Koridor ${disruptedCorridorCode} → ${itinerary.destinationName}`
-                      : "Kenapa disarankan memutar?"}
-                  </span>
-                </div>
-                {disruptedCorridorCode &&
-                !itinerary.legs.some(
-                  (l) => l.corridorCode === disruptedCorridorCode
-                ) ? (
-                  <p className="text-blue-50 leading-relaxed">
-                    Jalur{" "}
-                    <span className="font-mono font-bold text-white">
-                      K{disruptedCorridorCode}
-                    </span>{" "}
-                    sedang terkendala di{" "}
-                    <span className="font-bold text-white">
-                      {itinerary.avoidedIncidents.join(", ")}
-                    </span>
-                    . Dari{" "}
-                    <strong className="text-white">
-                      Halte {itinerary.originName}
-                    </strong>
-                    , alihkan perjalanan naik{" "}
-                    <span className="font-mono font-bold text-white">
-                      {itinerary.legs
-                        .map((l) =>
-                          l.serviceType === "Mikrotrans"
-                            ? l.corridorCode
-                            : `K${l.corridorCode}`
-                        )
-                        .join(" → ")}
-                    </span>{" "}
-                    — langsung menghindari titik kendala.
-                  </p>
-                ) : normalDiffersFromDetour && normalItinerary ? (
-                  <p className="text-blue-50 leading-relaxed">
-                    Jalur normal{" "}
-                    <span className="font-mono font-bold text-white">
-                      ({normalItinerary.legs.map((l) => l.corridorCode).join(" → ")})
-                    </span>{" "}
-                    sedang terkendala di{" "}
-                    <span className="font-bold text-white">
-                      {itinerary.avoidedIncidents.join(", ")}
-                    </span>
-                    . Rute di bawah memutar melewati jalur lancar yang aman.
-                  </p>
-                ) : (
-                  <p className="text-blue-50 leading-relaxed">
-                    Rute ini bebas dari kendala aktif di{" "}
-                    <span className="font-bold text-white">
-                      {itinerary.avoidedIncidents.join(", ")}
-                    </span>
-                    .
-                  </p>
-                )}
+            {itinerary.isDetour && (
+              <p className="rounded-xl bg-white/10 p-2.5 text-xs">
+                Rute alternatif ini menghindari{" "}
+                {itinerary.avoidedIncidents.join(", ")}.
+              </p>
+            )}
+            {itinerary.remainingIncidents.length > 0 && (
+              <div
+                role="status"
+                className="rounded-xl bg-amber-50 text-amber-950 p-2.5 text-xs"
+              >
+                <AlertTriangle className="inline w-4 h-4 mr-1" />
+                Masih ada laporan aktif di jalur ini —{" "}
+                {itinerary.remainingIncidents.join(", ")}.
               </div>
             )}
+            {itinerary.legs.some((leg) => leg.approximate) && (
+              <p className="text-xs text-amber-100">
+                Sebagian garis pada peta merupakan perkiraan karena geometri
+                GTFS berbeda dari posisi halte.
+              </p>
+            )}
+            <p className="text-[11px] text-blue-100">
+              Estimasi berdasarkan kalender GTFS hari ini (WIB). Periksa jam
+              layanan dan akses pejalan kaki sebelum berangkat.
+            </p>
 
             {/* Fare & Legend Row */}
             <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/15 text-[11px] flex-wrap">
@@ -606,6 +555,12 @@ export function TransitDetourPlanner({
               </div>
             </div>
 
+            {itinerary.startWalk && (
+              <p className="text-xs text-slate-700">
+                Jalan kaki menuju {itinerary.legs[0].fromStopName} (±
+                {itinerary.startWalk.meters} m garis lurus).
+              </p>
+            )}
             <div className="space-y-2.5">
               {itinerary.legs.map((leg, idx) => {
                 const transferAfter = itinerary.transfers[idx];
@@ -615,7 +570,10 @@ export function TransitDetourPlanner({
                   leg.stopNames.length > 2 ? leg.stopNames.slice(1, -1) : [];
 
                 return (
-                  <div key={`${leg.corridorCode}-${idx}`} className="space-y-2.5">
+                  <div
+                    key={`${leg.corridorCode}-${idx}`}
+                    className="space-y-2.5"
+                  >
                     <div
                       className="rounded-2xl bg-[#F8FAFC] border border-slate-200 p-3 space-y-2"
                       style={{
@@ -648,6 +606,12 @@ export function TransitDetourPlanner({
                         </span>
                       </div>
 
+                      {leg.variant && (
+                        <p className="text-xs text-amber-900 font-medium">
+                          Variasi layanan {leg.variant}. Pastikan bus melewati
+                          halte tujuan.
+                        </p>
+                      )}
                       <div className="space-y-1.5 text-xs pt-0.5">
                         <div className="flex items-baseline gap-2">
                           <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 w-12 shrink-0">
@@ -761,7 +725,7 @@ export function TransitDetourPlanner({
                               {transferAfter.fromCorridor}
                             </strong>
                             {transferAfter.toStopName
-                              ? `, jalan kaki ±${transferAfter.walkMeters ?? 150}m menuju ${transferAfter.toStopName} untuk naik `
+                              ? `, jalan kaki ±${transferAfter.walkMeters} m (garis lurus) menuju ${transferAfter.toStopName} untuk naik `
                               : ", lanjut naik "}
                             <strong className="text-slate-900">
                               {transferAfter.toCorridor}
@@ -770,10 +734,19 @@ export function TransitDetourPlanner({
                             .
                           </span>
                         </p>
+                        {transferAfter.walk &&
+                          !transferAfter.officialTransfer && (
+                            <p className="text-[11px] text-amber-900">
+                              Perpindahan diperkirakan dari jarak antarhalte.
+                              Pastikan akses jalan kaki tersedia.
+                            </p>
+                          )}
                         {onFocusPoint && (
                           <button
                             type="button"
-                            onClick={() => onFocusPoint(transferAfter.coordinate)}
+                            onClick={() =>
+                              onFocusPoint(transferAfter.coordinate)
+                            }
                             className="mt-1 px-2.5 py-1 rounded-lg bg-[#0E3C8C] hover:bg-[#0B2E6E] text-[10px] font-bold text-white inline-flex items-center gap-1 transition"
                           >
                             <MapPin className="w-3 h-3" />
@@ -787,6 +760,12 @@ export function TransitDetourPlanner({
               })}
             </div>
 
+            {itinerary.endWalk && (
+              <p className="text-xs text-slate-700">
+                Jalan kaki menuju {itinerary.destinationName} (±
+                {itinerary.endWalk.meters} m garis lurus).
+              </p>
+            )}
             {/* Destination Anchor */}
             <div className="flex items-center gap-2.5 pt-2 border-t border-slate-200/80">
               <span className="w-6 h-6 rounded-full bg-[#1BAC47] text-white font-mono text-[11px] font-extrabold flex items-center justify-center shrink-0">

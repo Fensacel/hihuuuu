@@ -1,6 +1,10 @@
 import type { LngLat } from "@/types/tj";
 import { haversineMeters } from "@/lib/geoPolyline";
 
+export function hasLiveFix(offsetMeters: number, timestamp: number, now: number) {
+  return offsetMeters <= 150 && timestamp <= now && now - timestamp <= 30000;
+}
+
 export interface SnapResult {
   snappedCoord: LngLat;
   distanceMeters: number;
@@ -94,10 +98,6 @@ export function checkGeofenceAlarm(
   };
 }
 
-/**
- * Deterministic WIB clock formatter (no Date.now() for zero SSR hydration mismatch).
- * Base reference: 08:15 WIB (495 minutes from midnight).
- */
 export function formatWibClock(minutesFromMidnight: number): string {
   const normalized = ((Math.round(minutesFromMidnight) % 1440) + 1440) % 1440;
   const hh = Math.floor(normalized / 60);

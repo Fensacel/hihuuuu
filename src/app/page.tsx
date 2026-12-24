@@ -1,5 +1,8 @@
 "use client";
 
+import { isFirebaseConfigured } from "@/lib/firebaseClient";
+import { useThreadFeed } from "@/lib/useThreadFeed";
+
 import React, {
   Suspense,
   useCallback,
@@ -34,19 +37,14 @@ import type {
   ThreadCategory,
   TjCorridor,
 } from "@/types/tj";
-import { INITIAL_THREADS, TJ_CORRIDORS, TJ_HUBS } from "@/data/mockTjData";
+import { forServiceDay } from "@/lib/transitGraph";
+import { TJ_HUBS } from "@/data/mockTjData";
 import {
   CREW_BROADCAST_EVENT,
   loadCrewBroadcasts,
   subscribeCrewBroadcastsRealtime,
 } from "@/lib/crewStatusStore";
-import {
-  THREADS_UPDATED_EVENT,
-  loadMergedThreads,
-  saveAllThreads,
-  subscribeThreadsRealtime,
-  syncThreadToFirestore,
-} from "@/lib/threadStore";
+import { saveAllThreads, syncThreadToFirestore } from "@/lib/threadStore";
 import {
   DEFAULT_USER_PROFILE,
   getInitials,
@@ -54,10 +52,7 @@ import {
   loadCustomUserThreads,
   saveCustomUserThreads,
 } from "@/lib/userProfileStore";
-import {
-  findBestTjRoute,
-  getSuggestedDetourPair,
-} from "@/lib/tjTransitRouter";
+import { findBestTjRoute, getSuggestedDetourPair } from "@/lib/tjTransitRouter";
 import { dispatchAppNotification } from "@/lib/notificationStore";
 import { isDangerText } from "@/lib/hypeEngine";
 import { useAuth } from "@/lib/authContext";
@@ -93,10 +88,23 @@ function TjPulseWorkspace() {
   const [snapState, setSnapState] = useState<SnapState>("half");
   const [searchQuery, setSearchQuery] = useState("");
   const [serviceFilter, setServiceFilter] = useState<"Semua" | ServiceType>(
-    "Semua"
+    "Semua",
   );
-  const [corridors, setCorridors] = useState<TjCorridor[]>(TJ_CORRIDORS);
-  const [threads, setThreads] = useState<SocialThread[]>(INITIAL_THREADS);
+  const [corridors, setCorridors] = useState<TjCorridor[]>([]);
+  const [serviceDay, setServiceDay] = useState(0);
+  useEffect(() => {
+    const refresh = () =>
+      setServiceDay(Math.floor((Date.now() + 7 * 3600000) / 86400000));
+    refresh();
+    const timer = window.setInterval(refresh, 60000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const servicesToday = useMemo(
+    () => forServiceDay(corridors, new Date(serviceDay * 86400000)),
+    [corridors, serviceDay],
+  );
+  const [routeError, setRouteError] = useState(false);
+  const { threads, more, loadMore } = useThreadFeed();
   const [crewBroadcasts, setCrewBroadcasts] = useState<
     Record<string, BusCrewBroadcast>
   >({});
@@ -104,55 +112,37 @@ function TjPulseWorkspace() {
   // Sync threads & crew broadcasts in real time via Cloud Firestore
   useEffect(() => {
     setCrewBroadcasts(loadCrewBroadcasts());
-    setThreads(loadMergedThreads());
 
     const syncBroadcasts = () => setCrewBroadcasts(loadCrewBroadcasts());
-    const syncThreads = () => setThreads(loadMergedThreads());
     window.addEventListener("storage", syncBroadcasts);
-    window.addEventListener("storage", syncThreads);
     window.addEventListener(CREW_BROADCAST_EVENT, syncBroadcasts);
-    window.addEventListener(THREADS_UPDATED_EVENT, syncThreads);
 
-    const unsubThreads = subscribeThreadsRealtime((cloudThreads) => {
-      setThreads(cloudThreads);
-    });
     const unsubCrew = subscribeCrewBroadcastsRealtime((cloudBroadcasts) => {
       setCrewBroadcasts(cloudBroadcasts);
     });
 
     return () => {
       window.removeEventListener("storage", syncBroadcasts);
-      window.removeEventListener("storage", syncThreads);
       window.removeEventListener(CREW_BROADCAST_EVENT, syncBroadcasts);
-      window.removeEventListener(THREADS_UPDATED_EVENT, syncThreads);
-      unsubThreads();
       unsubCrew();
     };
   }, []);
 
-  // Hydrate full 211-route official TransJakarta GTFS dataset on client mount
   useEffect(() => {
-    let cancelled = false;
-    fetch("/data/gtfs-corridors.json")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: TjCorridor[] | null) => {
-        if (!cancelled && Array.isArray(data) && data.length > 0) {
-          const normalized = data.map((c) => ({
-            ...c,
-            inboundCoordinates:
-              c.inboundCoordinates && c.inboundCoordinates.length >= 2
-                ? c.inboundCoordinates
-                : [...c.outboundCoordinates].reverse(),
-          }));
-          setCorridors(normalized);
+    const controller = new AbortController();
+    fetch("/data/gtfs-corridors.json?v=2", { signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) throw new Error("GTFS unavailable");
+        const data: TjCorridor[] = await res.json();
+        if (!data.length || !data.every((c) => Array.isArray(c.inboundStops))) {
+          throw new Error("Outdated GTFS data");
         }
+        if (!controller.signal.aborted) setCorridors(data);
       })
       .catch(() => {
-        // fallback cleanly
+        if (!controller.signal.aborted) setRouteError(true);
       });
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, []);
 
   const [feedCategoryPreset, setFeedCategoryPreset] = useState<
@@ -160,12 +150,13 @@ function TjPulseWorkspace() {
   >("all");
 
   // Map & Route Selection State
+  const [tripSelection, setTripSelection] = useState("outbound");
   const [selectedCorridorCode, setSelectedCorridorCode] = useState<
     string | null
   >(null);
   const [selectedBusId, setSelectedBusId] = useState<string | null>(null);
   const [busTelemetry, setBusTelemetry] = useState<BusTelemetrySnapshot | null>(
-    null
+    null,
   );
   const [liveGpsOverride, setLiveGpsOverride] =
     useState<LiveGpsOverride | null>(null);
@@ -178,9 +169,6 @@ function TjPulseWorkspace() {
 
   // Transit Detour Planner State ("TJari Rute")
   const [showDetourPlanner, setShowDetourPlanner] = useState(false);
-  const [detourSourceCorridor, setDetourSourceCorridor] = useState<
-    string | null
-  >(null);
   const [originHubId, setOriginHubId] = useState<string>("HUB_BLOK_M");
   const [destinationHubId, setDestinationHubId] =
     useState<string>("HUB_BALAI_KOTA");
@@ -218,46 +206,35 @@ function TjPulseWorkspace() {
     (tab: ActiveTab) => {
       router.replace(`/?tab=${tab}`, { scroll: false });
     },
-    [router]
+    [router],
   );
 
   const liveThreads = useMemo(
     () => threads.filter((t) => !t.archived),
-    [threads]
+    [threads],
   );
 
   const activeItinerary = useMemo(() => {
     if (!showDetourPlanner) return null;
     return findBestTjRoute(
-      corridors,
+      servicesToday,
       liveThreads,
       originHubId,
       destinationHubId,
-      avoidIncidents
+      avoidIncidents,
     );
   }, [
     showDetourPlanner,
-    corridors,
+    servicesToday,
     liveThreads,
     originHubId,
     destinationHubId,
     avoidIncidents,
   ]);
 
-  const normalItinerary = useMemo(() => {
-    if (!showDetourPlanner) return null;
-    return findBestTjRoute(
-      corridors,
-      liveThreads,
-      originHubId,
-      destinationHubId,
-      false
-    );
-  }, [showDetourPlanner, corridors, liveThreads, originHubId, destinationHubId]);
-
   const selectedCorridor = useMemo(
     () => corridors.find((c) => c.code === selectedCorridorCode) ?? null,
-    [corridors, selectedCorridorCode]
+    [corridors, selectedCorridorCode],
   );
 
   const handleSelectCorridor = useCallback(
@@ -265,12 +242,13 @@ function TjPulseWorkspace() {
       setSelectedBusId(null);
       setBusTelemetry(null);
       setShowDetourPlanner(false);
+      setTripSelection("outbound");
       setSelectedCorridorCode(code);
       if (code) {
         setActiveTab("routes");
       }
     },
-    [setActiveTab]
+    [setActiveTab],
   );
 
   const handleSelectBus = useCallback(
@@ -287,10 +265,11 @@ function TjPulseWorkspace() {
         setBusTelemetry(null);
       }
     },
-    []
+    [],
   );
 
   const handleViewOnMap = useCallback((coord: LngLat, corridorCode: string) => {
+    setTripSelection("outbound");
     setSelectedCorridorCode(corridorCode);
     setSnapState("half");
     setFocusRequest((prev) => ({
@@ -306,11 +285,12 @@ function TjPulseWorkspace() {
         corridorCode,
         hubId,
         coordinate,
-        corridors
+        servicesToday.some((c) => c.code === corridorCode)
+          ? servicesToday
+          : corridors,
       );
       setOriginHubId(pair.originHubId);
       setDestinationHubId(pair.destinationHubId);
-      setDetourSourceCorridor(corridorCode);
       setAvoidIncidents(true);
       setSelectedCorridorCode(null);
       setSelectedBusId(null);
@@ -319,7 +299,7 @@ function TjPulseWorkspace() {
       setActiveTab("routes");
       setSnapState("half");
     },
-    [corridors, setActiveTab]
+    [corridors, servicesToday, setActiveTab],
   );
 
   const handleSelectIncidentPin = useCallback(
@@ -338,14 +318,14 @@ function TjPulseWorkspace() {
         }));
       }
     },
-    [setActiveTab]
+    [setActiveTab],
   );
 
   const handleCreateThread = useCallback(
-    (draft: NewThreadDraft) => {
+    async (draft: NewThreadDraft) => {
       const hub = draft.hubId ? TJ_HUBS[draft.hubId] : undefined;
       const newThread: SocialThread = {
-        id: `thr-user-${Date.now().toString(36)}`,
+        id: `thr-user-${crypto.randomUUID()}`,
         category: draft.category,
         corridorCode: draft.corridorCode,
         hubId: draft.hubId,
@@ -358,9 +338,10 @@ function TjPulseWorkspace() {
         authorPhotoURL: activeProfile.photoURL,
         title: draft.title,
         content: draft.content,
+        createdAtMs: Date.now(),
         minutesAgo: 0,
-        echoCount: 1,
-        upvotesCount: 1,
+        echoCount: 0,
+        upvotesCount: 0,
         stillHappeningCount: draft.category === "incident" ? 1 : 0,
         clearedCount: 0,
         status: draft.category === "incident" ? "active" : undefined,
@@ -373,19 +354,21 @@ function TjPulseWorkspace() {
             : undefined,
         lostFoundType:
           draft.category === "lost_found"
-            ? draft.lostFoundType ?? "lost"
+            ? (draft.lostFoundType ?? "lost")
             : undefined,
         imageUrl: draft.imageUrl,
         followUpStatus:
           draft.category !== "incident" ? "Menunggu Respons" : undefined,
         comments: [],
       };
-      setThreads((prev) => {
-        const next = [newThread, ...prev];
-        saveAllThreads(next);
-        return next;
-      });
-      void syncThreadToFirestore(newThread);
+      if (!(await syncThreadToFirestore(newThread))) {
+        setSyncWarning(
+          "Laporan belum tersimpan. Periksa koneksi dan kirim ulang.",
+        );
+        return;
+      }
+      setSyncWarning("");
+      if (!isFirebaseConfigured()) saveAllThreads([newThread, ...threads]);
       const existingCustom = loadCustomUserThreads();
       saveCustomUserThreads([newThread, ...existingCustom]);
       if (newThread.category === "incident") {
@@ -423,224 +406,157 @@ function TjPulseWorkspace() {
     },
     [
       setActiveTab,
+      threads,
       activeProfile.handle,
       activeProfile.name,
       activeProfile.photoURL,
       activeProfile.uid,
-    ]
+    ],
   );
 
-  const handleEcho = useCallback((threadId: string) => {
-    setThreads((prev) => {
-      let updated: SocialThread | null = null;
-      const next = prev.map((t) => {
-        if (t.id !== threadId) return t;
-        updated = {
-          ...t,
-          userEchoed: !t.userEchoed,
-          echoCount: t.userEchoed
-            ? Math.max(0, t.echoCount - 1)
-            : t.echoCount + 1,
-        };
-        return updated;
+  const [syncWarning, setSyncWarning] = useState("");
+  const pendingThreads = useRef(new Set<string>());
+  const editThread = async (
+    id: string,
+    change: (t: SocialThread) => SocialThread,
+  ) => {
+    const before = threads.find((t) => t.id === id);
+    if (!before || pendingThreads.current.has(id)) return;
+    pendingThreads.current.add(id);
+    const updated = change(before);
+    const saved = await syncThreadToFirestore(updated, before);
+    pendingThreads.current.delete(id);
+    if (!saved) {
+      setSyncWarning(
+        "Gagal menyimpan perubahan. Periksa koneksi dan coba lagi.",
+      );
+      return;
+    }
+    setSyncWarning("");
+    if (!isFirebaseConfigured())
+      saveAllThreads(threads.map((t) => (t.id === id ? updated : t)));
+    return saved;
+  };
+
+  const handleEcho = async (id: string) => {
+    const saved = await editThread(id, (t) => ({
+      ...t,
+      userEchoed: !t.userEchoed,
+      echoCount: Math.max(0, t.echoCount + (t.userEchoed ? -1 : 1)),
+    }));
+    if (saved?.authorUid && !threads.find((t) => t.id === id)?.userEchoed) {
+      void dispatchAppNotification({
+        targetUid: saved.authorUid,
+        type: "thread_echo",
+        corridorCode: saved.corridorCode,
+        title:
+          activeProfile.name +
+          " meng-Echo kabarmu di Koridor " +
+          saved.corridorCode,
+        body:
+          saved.title + " kini dikonfirmasi " + saved.echoCount + " penumpang.",
+        threadId: id,
+        actorName: activeProfile.name,
       });
-      saveAllThreads(next);
-      if (updated) {
-        void syncThreadToFirestore(updated);
-        const echoedThread = updated as SocialThread;
-        if (echoedThread.userEchoed && echoedThread.authorUid) {
-          void dispatchAppNotification({
-            targetUid: echoedThread.authorUid,
-            type: "thread_echo",
-            corridorCode: echoedThread.corridorCode,
-            title: `${activeProfile.name} meng-Echo kabarmu di Koridor ${echoedThread.corridorCode}`,
-            body: `"${echoedThread.title}" kini dikonfirmasi ${echoedThread.echoCount} penumpang.`,
-            threadId: echoedThread.id,
-            actorName: activeProfile.name,
-          });
-        }
-      }
-      return next;
+    }
+  };
+  const handleUpvote = (id: string) =>
+    editThread(id, (t) => ({
+      ...t,
+      userUpvoted: !t.userUpvoted,
+      upvotesCount: Math.max(0, t.upvotesCount + (t.userUpvoted ? -1 : 1)),
+    }));
+
+  const vote = async (id: string, cleared: boolean) => {
+    const saved = await editThread(id, (t) => {
+      const stillHappeningCount = t.stillHappeningCount + (cleared ? 0 : 1);
+      const clearedCount = t.clearedCount + (cleared ? 1 : 0);
+      return {
+        ...t,
+        stillHappeningCount,
+        clearedCount,
+        userVotedStill: !cleared,
+        userVotedCleared: cleared,
+        status:
+          t.resolvedByAdmin || clearedCount > stillHappeningCount
+            ? "resolved"
+            : "active",
+      };
     });
-  }, [activeProfile.name]);
-
-  const handleUpvote = useCallback((threadId: string) => {
-    setThreads((prev) => {
-      let updated: SocialThread | null = null;
-      const next = prev.map((t) => {
-        if (t.id !== threadId) return t;
-        updated = {
-          ...t,
-          userUpvoted: !t.userUpvoted,
-          upvotesCount: t.userUpvoted
-            ? Math.max(0, t.upvotesCount - 1)
-            : t.upvotesCount + 1,
-        };
-        return updated;
+    if (!saved) return;
+    updateProfile(incrementUserStat("verificationsCount", activeProfile));
+    if (
+      saved.status === "resolved" &&
+      cleared &&
+      threads.find((t) => t.id === id)?.status === "active"
+    ) {
+      void dispatchAppNotification({
+        targetUid: "ALL",
+        type: "incident_resolved",
+        corridorCode: saved.corridorCode,
+        title: "Sudah Lancar · Koridor " + saved.corridorCode,
+        body:
+          "Kendala " +
+          saved.title +
+          " dilaporkan sudah lancar oleh Sahabat Tije.",
+        threadId: id,
+        hubId: saved.hubId,
+        coordinate: saved.coordinate,
+        actorName: activeProfile.name,
       });
-      saveAllThreads(next);
-      if (updated) {
-        void syncThreadToFirestore(updated);
-        const echoedThread = updated as SocialThread;
-        if (echoedThread.userEchoed && echoedThread.authorUid) {
-          void dispatchAppNotification({
-            targetUid: echoedThread.authorUid,
-            type: "thread_echo",
-            corridorCode: echoedThread.corridorCode,
-            title: `${activeProfile.name} meng-Echo kabarmu di Koridor ${echoedThread.corridorCode}`,
-            body: `"${echoedThread.title}" kini dikonfirmasi ${echoedThread.echoCount} penumpang.`,
-            threadId: echoedThread.id,
-            actorName: activeProfile.name,
-          });
-        }
-      }
-      return next;
-    });
-  }, [activeProfile.name]);
+    }
+  };
 
-  const handleVoteStillHappening = useCallback(
-    (threadId: string) => {
-      updateProfile(incrementUserStat("verificationsCount", activeProfile));
-      setThreads((prev) => {
-        let updated: SocialThread | null = null;
-        const next = prev.map((t) => {
-          if (t.id !== threadId) return t;
-          const nextStill = t.stillHappeningCount + 1;
-          updated = {
-            ...t,
-            stillHappeningCount: nextStill,
-            userVotedStill: true,
-            status: (t.clearedCount > nextStill ? "resolved" : "active") as
-              | "resolved"
-              | "active",
-          };
-          return updated;
-        });
-        saveAllThreads(next);
-        if (updated) {
-          void syncThreadToFirestore(updated);
-          const resolvedThread = updated as SocialThread;
-          if (resolvedThread.status === "resolved") {
-            void dispatchAppNotification({
-              targetUid: "ALL",
-              type: "incident_resolved",
-              corridorCode: resolvedThread.corridorCode,
-              title: `Sudah Lancar · Koridor ${resolvedThread.corridorCode}`,
-              body: `Kendala "${resolvedThread.title}" diverifikasi sudah lancar oleh Sahabat Tije. Jalur kembali normal.`,
-              threadId: resolvedThread.id,
-              hubId: resolvedThread.hubId,
-              coordinate: resolvedThread.coordinate,
-              actorName: activeProfile.name,
-            });
-          }
-        }
-        return next;
+  const handleAddComment = async (id: string, content: string) => {
+    const saved = await editThread(id, (t) => ({
+      ...t,
+      comments: [
+        ...t.comments,
+        {
+          id: "cmt-" + crypto.randomUUID(),
+          authorName: activeProfile.name,
+          authorHandle: activeProfile.handle,
+          content,
+          minutesAgo: 0,
+          createdAtMs: Date.now(),
+          upvotesCount: 1,
+        },
+      ],
+    }));
+    if (saved?.authorUid)
+      void dispatchAppNotification({
+        targetUid: saved.authorUid,
+        type: "thread_reply",
+        corridorCode: saved.corridorCode,
+        title:
+          activeProfile.name + " membalas utasmu (K" + saved.corridorCode + ")",
+        body: content,
+        threadId: id,
+        actorName: activeProfile.name,
       });
-    },
-    [activeProfile, updateProfile]
-  );
+  };
 
-  const handleVoteCleared = useCallback(
-    (threadId: string) => {
-      updateProfile(incrementUserStat("verificationsCount", activeProfile));
-      setThreads((prev) => {
-        let updated: SocialThread | null = null;
-        const next = prev.map((t) => {
-          if (t.id !== threadId) return t;
-          const nextCleared = t.clearedCount + 1;
-          updated = {
-            ...t,
-            clearedCount: nextCleared,
-            userVotedCleared: true,
-            status: (nextCleared > t.stillHappeningCount
-              ? "resolved"
-              : "active") as "resolved" | "active",
-          };
-          return updated;
-        });
-        saveAllThreads(next);
-        if (updated) {
-          void syncThreadToFirestore(updated);
-          const resolvedThread = updated as SocialThread;
-          if (resolvedThread.status === "resolved") {
-            void dispatchAppNotification({
-              targetUid: "ALL",
-              type: "incident_resolved",
-              corridorCode: resolvedThread.corridorCode,
-              title: `Sudah Lancar · Koridor ${resolvedThread.corridorCode}`,
-              body: `Kendala "${resolvedThread.title}" diverifikasi sudah lancar oleh Sahabat Tije. Jalur kembali normal.`,
-              threadId: resolvedThread.id,
-              hubId: resolvedThread.hubId,
-              coordinate: resolvedThread.coordinate,
-              actorName: activeProfile.name,
-            });
-          }
-        }
-        return next;
-      });
-    },
-    [activeProfile, updateProfile]
-  );
-
-  const handleAddComment = useCallback(
-    (threadId: string, content: string) => {
-      setThreads((prev) => {
-        let updated: SocialThread | null = null;
-        const next = prev.map((t) => {
-          if (t.id !== threadId) return t;
-          updated = {
-            ...t,
-            comments: [
-              ...t.comments,
-              {
-                id: `cmt-${Date.now().toString(36)}`,
-                authorName: activeProfile.name,
-                authorHandle: activeProfile.handle,
-                content,
-                minutesAgo: 0,
-                upvotesCount: 1,
-              },
-            ],
-          };
-          return updated;
-        });
-        saveAllThreads(next);
-        if (updated) {
-          void syncThreadToFirestore(updated);
-          const repliedThread = updated as SocialThread;
-          if (repliedThread.authorUid) {
-            void dispatchAppNotification({
-              targetUid: repliedThread.authorUid,
-              type: "thread_reply",
-              corridorCode: repliedThread.corridorCode,
-              title: `${activeProfile.name} membalas utasmu (K${repliedThread.corridorCode})`,
-              body: content,
-              threadId: repliedThread.id,
-              actorName: activeProfile.name,
-            });
-          }
-        }
-        return next;
-      });
-    },
-    [activeProfile.handle, activeProfile.name]
-  );
+  useEffect(() => {
+    setLiveGpsOverride(null);
+  }, [selectedBusId]);
 
   const handleUpdateLiveGps = useCallback(
     (override: LiveGpsOverride | null) => {
-      setLiveGpsOverride((prev) => {
-        if (!prev && override) {
-          updateProfile(incrementUserStat("liveGpsSessions", activeProfile));
-        }
-        return override;
-      });
+      if (
+        override?.mode === "real" &&
+        !override.userCoord &&
+        liveGpsOverride?.mode !== "real"
+      ) {
+        updateProfile(incrementUserStat("liveGpsSessions", activeProfile));
+      }
+      setLiveGpsOverride(override);
     },
-    [activeProfile, updateProfile]
+    [activeProfile, liveGpsOverride, updateProfile],
   );
 
   const cycleSnapState = () => {
     setSnapState((prev) =>
-      prev === "peek" ? "half" : prev === "half" ? "full" : "peek"
+      prev === "peek" ? "half" : prev === "half" ? "full" : "peek",
     );
   };
 
@@ -665,6 +581,15 @@ function TjPulseWorkspace() {
 
   return (
     <main className="relative w-full h-[100dvh] overflow-hidden bg-[#F3F6FB]">
+      {syncWarning && (
+        <button
+          role="alert"
+          onClick={() => setSyncWarning("")}
+          className="fixed z-[100] inset-x-4 top-20 rounded-xl bg-amber-100 text-amber-950 p-3"
+        >
+          {syncWarning}
+        </button>
+      )}
       {/* Full-Bleed 3D / 2D Spatial Map */}
       <SpatialMap3D
         corridors={corridors}
@@ -672,6 +597,11 @@ function TjPulseWorkspace() {
         crewBroadcasts={crewBroadcasts}
         serviceFilter={serviceFilter}
         selectedCorridorCode={selectedCorridorCode}
+        tripSelection={
+          selectedBusId && busTelemetry?.id === selectedBusId
+            ? busTelemetry.direction
+            : tripSelection
+        }
         selectedBusId={selectedBusId}
         activeItinerary={activeItinerary}
         snapState={snapState}
@@ -821,8 +751,9 @@ function TjPulseWorkspace() {
 
         {/* Scrollable Sheet Content */}
         <div className="flex-1 overflow-y-auto px-4 pt-3 no-scrollbar bg-[#F8FAFD]">
-          {selectedBusId && busTelemetry ? (
+          {selectedBusId && busTelemetry?.id === selectedBusId ? (
             <BusLiveDetailSheet
+              key={busTelemetry.id}
               telemetry={busTelemetry}
               liveGpsOverride={liveGpsOverride}
               onUpdateLiveGps={handleUpdateLiveGps}
@@ -837,15 +768,19 @@ function TjPulseWorkspace() {
               }}
             />
           ) : activeTab === "routes" ? (
-            showDetourPlanner ? (
+            !corridors.length ? (
+              <div className="p-5 text-sm text-slate-700" role="status">
+                {routeError
+                  ? "Data rute belum tersedia. Periksa koneksi dan muat ulang halaman."
+                  : "Memuat rute dan halte…"}
+              </div>
+            ) : showDetourPlanner ? (
               <TransitDetourPlanner
-                corridors={corridors}
+                corridors={servicesToday}
                 originHubId={originHubId}
                 destinationHubId={destinationHubId}
                 avoidIncidents={avoidIncidents}
-                disruptedCorridorCode={detourSourceCorridor}
                 itinerary={activeItinerary}
-                normalItinerary={normalItinerary}
                 onChangeOrigin={setOriginHubId}
                 onChangeDestination={setDestinationHubId}
                 onSwap={() => {
@@ -862,12 +797,14 @@ function TjPulseWorkspace() {
                 }
                 onClose={() => {
                   setShowDetourPlanner(false);
-                  setDetourSourceCorridor(null);
                 }}
               />
             ) : selectedCorridor ? (
               <CorridorDetailView
+                key={selectedCorridor.code}
                 corridor={selectedCorridor}
+                tripSelection={tripSelection}
+                onTripChange={setTripSelection}
                 threads={liveThreads}
                 onBack={() => setSelectedCorridorCode(null)}
                 onSelectBusById={(busId) => handleSelectBus(busId)}
@@ -884,7 +821,6 @@ function TjPulseWorkspace() {
                 selectedCorridorCode={selectedCorridorCode}
                 onSelectCorridor={(code) => handleSelectCorridor(code)}
                 onOpenDetourPlanner={() => {
-                  setDetourSourceCorridor(null);
                   setSelectedCorridorCode(null);
                   setShowDetourPlanner(true);
                   setSnapState("half");
@@ -896,28 +832,38 @@ function TjPulseWorkspace() {
               />
             )
           ) : (
-            <SocialFeedView
-              corridors={corridors}
-              threads={threads}
-              searchQuery={searchQuery}
-              initialCategoryFilter={feedCategoryPreset}
-              onSubmitDraft={handleCreateThread}
-              onOpenFullModal={() => {
-                setModalPrefill({
-                  corridorCode: selectedCorridorCode ?? "1",
-                  busCode: "",
-                  category: "incident",
-                });
-                setModalOpen(true);
-              }}
-              onEcho={handleEcho}
-              onUpvote={handleUpvote}
-              onVoteStillHappening={handleVoteStillHappening}
-              onVoteCleared={handleVoteCleared}
-              onAddComment={handleAddComment}
-              onViewOnMap={handleViewOnMap}
-              onOpenDetour={handleOpenDetourForIncident}
-            />
+            <>
+              <SocialFeedView
+                corridors={corridors}
+                threads={threads}
+                searchQuery={searchQuery}
+                initialCategoryFilter={feedCategoryPreset}
+                onSubmitDraft={handleCreateThread}
+                onOpenFullModal={() => {
+                  setModalPrefill({
+                    corridorCode: selectedCorridorCode ?? "1",
+                    busCode: "",
+                    category: "incident",
+                  });
+                  setModalOpen(true);
+                }}
+                onEcho={handleEcho}
+                onUpvote={handleUpvote}
+                onVoteStillHappening={(id) => vote(id, false)}
+                onVoteCleared={(id) => vote(id, true)}
+                onAddComment={handleAddComment}
+                onViewOnMap={handleViewOnMap}
+                onOpenDetour={handleOpenDetourForIncident}
+              />
+              {more && (
+                <button
+                  className="w-full p-4 text-sm font-bold text-blue-900"
+                  onClick={loadMore}
+                >
+                  Muat lebih banyak laporan
+                </button>
+              )}
+            </>
           )}
         </div>
 

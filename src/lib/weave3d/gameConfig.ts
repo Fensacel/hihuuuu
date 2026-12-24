@@ -5,7 +5,10 @@
 export const LANE_WIDTH = 2.6;
 export const LANES = [-2, -1, 0, 1, 2] as const;
 export const ROAD_WIDTH = LANES.length * LANE_WIDTH;
-export const BUSWAY_LANE = -2;
+export const BUSWAY_LANE = 2;
+export function hasBusway(map: MapThemeId) {
+  return map !== "becakayu_rain" && map !== "skyway";
+}
 export const BOOST_MIN_ACTIVATION = 25;
 export const COMBO_WINDOW_SEC = 3.2;
 export const MAX_LEVEL_PER_MAP = 10;
@@ -416,6 +419,16 @@ export interface StageConfig extends RouteMapConfig {
   rewardCoins: number;
   firstClearBonusCoins: number;
 }
+
+// Destination boards in the arcade scenes follow the selected map.
+export const GAME_HEADSIGNS: Record<MapThemeId,string>={
+  pasar_minggu:"6   RAGUNAN",
+  sudirman:"1   KOTA",
+  skyway:"13   TEGAL MAMPANG",
+  becakayu_rain:"B25   BEKASI",
+  night_neon:"1   KOTA",
+  endless:"TJ   JAKARTA",
+};
 
 export function getMapConfig(mapId: MapThemeId): RouteMapConfig {
   return WEAVE_MAPS.find((m) => m.id === mapId) ?? WEAVE_MAPS[0];

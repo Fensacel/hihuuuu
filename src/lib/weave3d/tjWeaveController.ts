@@ -2,12 +2,16 @@
  * TJ WEAVE 3D — Career Controller (Levels, Multi-Map Themes, Coin Rewards & 6 Vehicles)
  */
 
+import { LaneSwipe } from "./laneSwipe";
+import { disposeBus, driveBus } from "../vehicles/tjBus";
 import * as THREE from "three";
 import {
   BOOST_MIN_ACTIVATION,
   BUSWAY_LANE,
+  hasBusway,
   COMBO_WINDOW_SEC,
   GAME_MODES,
+  GAME_HEADSIGNS,
   LANE_WIDTH,
   MAX_LEVEL_PER_MAP,
   buildStageConfig,
@@ -98,9 +102,8 @@ export class TjWeaveController {
   private vehicleCfg: VehicleConfig = getVehicleConfig("mikrotrans");
   private stageCfg: StageConfig = buildStageConfig("pasar_minggu", 1);
   private keys = new Set<string>();
-  private dragActive = false;
-  private dragStartX = 0;
-  private dragOriginBusX = 0;
+  private swipe: LaneSwipe | null = null;
+  private mouseDrag: { id: number; x: number; target: number } | null = null;
 
   private state = this._freshState();
 
@@ -200,16 +203,16 @@ export class TjWeaveController {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.23;
     this.mountEl.innerHTML = "";
     this.mountEl.appendChild(this.renderer.domElement);
 
     const hemiLight = new THREE.HemisphereLight(
       this.stageCfg.hemiSky,
       this.stageCfg.hemiGround,
-      0.95
+      1.22
     );
     const dirLight = new THREE.DirectionalLight(
       this.stageCfg.sunColor,
@@ -218,6 +221,8 @@ export class TjWeaveController {
     dirLight.position.set(14, 24, 12);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.set(1024, 1024);
+    dirLight.shadow.normalBias = 0.025;
+    dirLight.shadow.bias = -0.0003;
     dirLight.shadow.camera.near = 2;
     dirLight.shadow.camera.far = 90;
     dirLight.shadow.camera.left = -22;
@@ -230,7 +235,7 @@ export class TjWeaveController {
     this.world.applyMapTheme(this.stageCfg, true);
     this.traffic = new TrafficManager(this.scene);
 
-    this.playerMesh = createPlayerVehicleMesh(this.vehicleCfg.id);
+    this.playerMesh = createPlayerVehicleMesh(this.vehicleCfg.id,GAME_HEADSIGNS[this.stageCfg.id]);
     this.scene.add(this.playerMesh);
     this._updateCameraRig(0);
   }
@@ -267,23 +272,36 @@ export class TjWeaveController {
 
   private _onPointerDown = (e: PointerEvent) => {
     if (this.screen !== "playing") return;
-    this.dragActive = true;
-    this.dragStartX = e.clientX;
-    this.dragOriginBusX = this.state.targetX;
-    this.mountEl.setPointerCapture?.(e.pointerId);
+    if (this.swipe || this.mouseDrag || e.button !== 0) return;
+    if (e.pointerType === "mouse") {
+      this.mouseDrag = { id: e.pointerId, x: e.clientX, target: this.state.targetX };
+    } else {
+      this.swipe = new LaneSwipe(e.pointerId, e.clientX, e.clientY, this.mountEl.clientWidth, this.state.targetX / LANE_WIDTH);
+    }
+    this.mountEl.setPointerCapture(e.pointerId);
   };
 
   private _onPointerMove = (e: PointerEvent) => {
-    if (!this.dragActive || this.screen !== "playing") return;
-    const w = this.mountEl.clientWidth || 390;
-    const dxNorm = (e.clientX - this.dragStartX) / Math.max(220, w * 0.72);
-    const nextX = this.dragOriginBusX + dxNorm * (MAX_X * 2);
-    this.state.targetX = Math.max(-MAX_X, Math.min(MAX_X, nextX));
+    if (this.screen !== "playing") return;
+    if (this.swipe?.pointerId === e.pointerId) {
+      this.state.targetX = this.swipe.move(e.pointerId, e.clientX, e.clientY) * LANE_WIDTH;
+    } else if (this.mouseDrag?.id === e.pointerId) {
+      const dx = (e.clientX - this.mouseDrag.x) / Math.max(220, this.mountEl.clientWidth * 0.72);
+      this.state.targetX = THREE.MathUtils.clamp(this.mouseDrag.target + dx * MAX_X * 2, -MAX_X, MAX_X);
+    }
   };
 
-  private _onPointerUp = () => {
-    this.dragActive = false;
+  private _onPointerUp = (e: PointerEvent) => {
+    if (e.type === "pointerup") this._onPointerMove(e);
+    if (this.swipe?.pointerId === e.pointerId || this.mouseDrag?.id === e.pointerId) {
+      this._clearDrag();
+    }
   };
+
+  private _clearDrag() {
+    this.swipe = null;
+    this.mouseDrag = null;
+  }
 
   private _bindEvents() {
     window.addEventListener("resize", this._onResize);
@@ -293,6 +311,7 @@ export class TjWeaveController {
     this.mountEl.addEventListener("pointermove", this._onPointerMove);
     this.mountEl.addEventListener("pointerup", this._onPointerUp);
     this.mountEl.addEventListener("pointercancel", this._onPointerUp);
+    this.mountEl.addEventListener("lostpointercapture", this._onPointerUp);
   }
 
   private _updateCameraRig(dt: number) {
@@ -308,28 +327,34 @@ export class TjWeaveController {
     const shakeY = this.state.shakeTimer > 0 ? (Math.random() - 0.5) * 0.4 : 0;
 
     if (isPortrait) {
-      this.camera.position.set(this.state.x * 0.25 + shakeX, 8.2 + shakeY, 16.8);
-      this.camera.lookAt(this.state.x * 0.35, 1.1, -14);
+      this.camera.position.set(this.state.x * 0.49 + shakeX, 6.7 + shakeY, 12.15);
+      this.camera.lookAt(this.state.x * 0.36, 1.2, -12);
     } else {
-      this.camera.position.set(this.state.x * 0.42 + shakeX, 4.5 + shakeY, 11.4);
+      this.camera.position.set(this.state.x * 0.42 + shakeX, 4.3 + shakeY, 10.9);
       this.camera.lookAt(this.state.x * 0.42, 1.35, -14);
     }
   }
 
   previewVehicle(vehicleId: VehicleId) {
     this.vehicleCfg = getVehicleConfig(vehicleId);
-    if (this.playerMesh) this.scene.remove(this.playerMesh);
-    this.playerMesh = createPlayerVehicleMesh(vehicleId);
+    if (this.playerMesh) {
+      this.scene.remove(this.playerMesh);
+      disposeBus(this.playerMesh);
+    }
+    this.playerMesh = createPlayerVehicleMesh(vehicleId,GAME_HEADSIGNS[this.stageCfg.id]);
     this.playerMesh.position.set(this.state.x, 0, 0);
     this.scene.add(this.playerMesh);
   }
 
   previewStage(mapId: MapThemeId, levelNumber: number) {
+    const changed = this.stageCfg.id !== mapId;
     this.stageCfg = buildStageConfig(mapId, levelNumber);
     this.world.applyMapTheme(this.stageCfg, false);
+    if (changed) this.previewVehicle(this.vehicleCfg.id);
   }
 
   returnToMenu() {
+    this._clearDrag();
     this.screen = "title";
     this.audio.stopEngine();
     this.audio.startBgm("lobby");
@@ -348,13 +373,14 @@ export class TjWeaveController {
     this.modeCfg = GAME_MODES[modeId];
     this.previewVehicle(vehicleId);
 
+    this._clearDrag();
     this.state = this._freshState();
     this.state.lives = this.vehicleCfg.baseLives + this.modeCfg.livesBonus;
     this.state.speed =
       (this.stageCfg.baseSpeed + this.vehicleCfg.speedBonus) * this.modeCfg.speedMult;
 
     this.world.reset(this.stageCfg);
-    this.traffic.reset();
+    this.traffic.reset(this.stageCfg,this.modeCfg);
 
     this.screen = "playing";
     this.callbacks.onScreenChange("playing");
@@ -367,13 +393,6 @@ export class TjWeaveController {
     this._emitHud();
   }
 
-  nudgeLane(dir: -1 | 1) {
-    if (this.screen !== "playing") return;
-    const curLane = Math.round(this.state.targetX / LANE_WIDTH);
-    const nextLane = Math.max(-2, Math.min(2, curLane + dir));
-    this.state.targetX = nextLane * LANE_WIDTH;
-  }
-
   activateBoost() {
     if (this.screen !== "playing" || this.state.boosting) return;
     if (this.state.boostEnergy < BOOST_MIN_ACTIVATION) return;
@@ -384,6 +403,7 @@ export class TjWeaveController {
   }
 
   togglePause() {
+    this._clearDrag();
     if (this.screen === "playing") {
       this.screen = "paused";
       this.audio.stopEngine();
@@ -565,6 +585,9 @@ export class TjWeaveController {
       if (this.playerMesh) {
         this.playerMesh.position.set(Math.sin(now * 0.001) * 0.65, 0, 0);
         this.playerMesh.rotation.z = 0;
+        this.playerMesh.rotation.y = 0;
+        this.playerMesh.visible = true;
+        driveBus(this.playerMesh,dt * 18);
       }
       this._updateCameraRig(dt);
       return;
@@ -611,7 +634,7 @@ export class TjWeaveController {
 
     s.speed += (targetSpeed - s.speed) * Math.min(1, dt * 4.5);
     s.distanceM += s.speed * dt;
-    s.inBusway = Math.round(s.x / LANE_WIDTH) === BUSWAY_LANE;
+    s.inBusway = hasBusway(this.stageCfg.id) && Math.round(s.x / LANE_WIDTH) === BUSWAY_LANE;
 
     const buswayViolation = s.inBusway && !this.vehicleCfg.isBrt;
     if (s.buswayWarnCooldown > 0) s.buswayWarnCooldown = Math.max(0, s.buswayWarnCooldown - dt);
@@ -636,14 +659,17 @@ export class TjWeaveController {
 
     if (this.playerMesh) {
       this.playerMesh.position.set(s.x, 0, 0);
-      this.playerMesh.rotation.z = THREE.MathUtils.clamp(-vx * 0.014, -0.14, 0.14);
+      driveBus(this.playerMesh, dt * s.speed);
+      const turn = THREE.MathUtils.clamp(-Math.atan2(vx, s.speed), -0.23, 0.23);
+      this.playerMesh.rotation.y = THREE.MathUtils.damp(this.playerMesh.rotation.y, turn, 10, dt);
+      this.playerMesh.rotation.z = THREE.MathUtils.damp(this.playerMesh.rotation.z, turn * 0.25, 8, dt);
       this.playerMesh.visible =
         s.recoveryTimer <= 0 || Math.floor(now / 80) % 2 === 0;
     }
 
     this.world.update(dt, s.speed, s.distanceM);
 
-    this.traffic.update(dt, s, this.vehicleCfg, this.stageCfg, this.modeCfg, {
+    this.traffic.update(dt, s, this.vehicleCfg, this.modeCfg, {
       onNearMiss: (superClose, dodgedSwerve) => {
         s.nearMissCount++;
         s.comboTimer = COMBO_WINDOW_SEC;
@@ -727,6 +753,9 @@ export class TjWeaveController {
     this.mountEl.removeEventListener("pointermove", this._onPointerMove);
     this.mountEl.removeEventListener("pointerup", this._onPointerUp);
     this.mountEl.removeEventListener("pointercancel", this._onPointerUp);
+    this.mountEl.removeEventListener("lostpointercapture", this._onPointerUp);
+    if (this.playerMesh) disposeBus(this.playerMesh);
+    this.traffic.dispose();
     this.renderer?.dispose();
   }
 }

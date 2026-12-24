@@ -26,7 +26,7 @@ export const metadata: Metadata = {
   applicationName: "tije",
   title: "tije · TJ PULSE 3D — Aplikasi TransJakarta, TJari Rute & Sahabat Tije",
   description:
-    "Aplikasi komuter, petugas armada, dan command center TransJakarta: peta armada 3D 60fps, TJari Rute anti-kendala, dan Sahabat Tije real-time.",
+    "Aplikasi komuter, petugas armada, dan command center TransJakarta: simulasi armada 3D, TJari Rute dengan laporan kendala, dan Sahabat Tije real-time.",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
@@ -55,8 +55,6 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
   viewportFit: "cover",
   themeColor: "#0E3C8C",
 };

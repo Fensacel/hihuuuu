@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { AlertTriangle, Archive, Clock, Flame } from "lucide-react";
 import type {
   HubId,

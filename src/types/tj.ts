@@ -33,6 +33,14 @@ export interface TjHubInfo {
 }
 
 export interface TjStop {
+  stationId?: string;
+  platformId?: string;
+  headsign?: string;
+  shapeIndex?: number;
+  approximate?: boolean;
+  transferTo?: string[];
+  noPickup?: boolean;
+  noDropOff?: boolean;
   id: string;
   name: string;
   hubId?: HubId;
@@ -41,7 +49,26 @@ export interface TjStop {
   isBrtIntegrated: boolean;
 }
 
+export interface ServiceCalendar {
+  weekdays: string;
+  start: string;
+  end: string;
+}
+
+export interface TripVariant {
+  headwayMinutes: number;
+  tripId: string;
+  stops: TjStop[];
+  coordinates: LngLat[];
+  headsign: string;
+  hours: string;
+  calendar: ServiceCalendar;
+}
+
 export interface TjCorridor {
+  calendar?: ServiceCalendar;
+  variants?: TripVariant[];
+  inboundService?: { hours: string; headwayMinutes: number };
   code: string;
   name: string;
   origin: string;
@@ -55,6 +82,9 @@ export interface TjCorridor {
   operatingHours: string;
   isDualTrackGeometry: boolean;
   stops: TjStop[];
+  inboundStops?: TjStop[];
+  outboundHeadsign?: string;
+  inboundHeadsign?: string;
   outboundCoordinates: LngLat[];
   inboundCoordinates: LngLat[];
   activeFleetCount: number;
@@ -94,7 +124,7 @@ export interface BusCrewBroadcast {
   updatedAtMs: number;
 }
 
-export type BusDataSource = "schedule" | "live_gps";
+export type BusDataSource = "simulation" | "demo" | "live_gps";
 
 export interface SimulatedBus {
   id: string;
@@ -124,6 +154,7 @@ export interface BusTelemetrySnapshot {
   speedKmh: number;
   motionStatus: BusMotionStatus;
   dataSource: BusDataSource;
+  fixTimestamp?: number;
   crowdContributors: number;
   delayMinutes: number;
   prevStopName: string;
@@ -165,6 +196,7 @@ export type FollowUpStatus =
   | "Selesai";
 
 export interface ThreadComment {
+  createdAtMs?: number;
   id: string;
   authorName: string;
   authorHandle: string;
@@ -178,6 +210,8 @@ export interface ThreadComment {
 }
 
 export interface SocialThread {
+  createdAtMs?: number;
+  updatedAtMs?: number;
   id: string;
   category: ThreadCategory;
   corridorCode: string;
@@ -229,12 +263,16 @@ export interface TransitTransferPoint {
   stopName: string;
   toStopName?: string;
   walkMeters?: number;
+  walk?: TransitWalk;
+  officialTransfer?: boolean;
   coordinate: LngLat;
   fromCorridor: string;
   toCorridor: string;
 }
 
 export interface TransitLeg {
+  variant?: string;
+  approximate?: boolean;
   corridorCode: string;
   corridorName: string;
   directionHeadsign: string;
@@ -253,7 +291,16 @@ export interface TransitLeg {
   isCrowded?: boolean;
 }
 
+export interface TransitWalk {
+  meters: number;
+  from: LngLat;
+  to: LngLat;
+}
+
 export interface TransitItinerary {
+  startWalk?: TransitWalk;
+  endWalk?: TransitWalk;
+  remainingIncidents: string[];
   id: string;
   originHubId: string;
   destinationHubId: string;

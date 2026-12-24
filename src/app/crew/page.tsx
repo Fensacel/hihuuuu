@@ -1,5 +1,7 @@
 "use client";
 
+import { allStops } from "@/lib/transitGraph";
+
 import React, { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -100,6 +102,7 @@ function CrewConsoleContent() {
   );
   const [alsoPublishFeed, setAlsoPublishFeed] = useState<boolean>(true);
   const [selectedStopId, setSelectedStopId] = useState<string>("");
+  const [sending, setSending] = useState(false);
   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -118,7 +121,7 @@ function CrewConsoleContent() {
     });
 
     let cancelled = false;
-    fetch("/data/gtfs-corridors.json")
+    fetch("/data/gtfs-corridors.json?v=2")
       .then((res) => (res.ok ? res.json() : null))
       .then((data: TjCorridor[] | null) => {
         if (!cancelled && Array.isArray(data) && data.length > 0) {
@@ -151,7 +154,7 @@ function CrewConsoleContent() {
   );
 
   const corridorStops = useMemo(
-    () => selectedCorridor?.stops ?? [],
+    () => selectedCorridor ? allStops(selectedCorridor) : [],
     [selectedCorridor]
   );
 
@@ -167,7 +170,7 @@ function CrewConsoleContent() {
       return;
     }
     if (!corridorStops.some((s) => s.id === selectedStopId)) {
-      setSelectedStopId(corridorStops[0].id);
+      setSelectedStopId("");
     }
   }, [corridorStops, selectedStopId]);
 
@@ -183,13 +186,13 @@ function CrewConsoleContent() {
     }
   };
 
-  const handleBroadcastSubmit = (e: React.FormEvent) => {
+  const handleBroadcastSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const busId = `bus-${corridorCode}-${busCode}`;
     const now = new Date();
-    const clockWib = `${String(now.getHours()).padStart(2, "0")}:${String(
-      now.getMinutes()
-    ).padStart(2, "0")}`;
+    const clockWib = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Jakarta", hour: "2-digit", minute:"2-digit",
+    }).format(now);
 
     const payload: BusCrewBroadcast = {
       busId,
@@ -206,7 +209,15 @@ function CrewConsoleContent() {
       updatedAtMs: now.getTime(),
     };
 
-    const nextMap = setBusCrewBroadcast(payload);
+    if (sending) return;
+    setSending(true);
+    setFeedbackToast("Menunggu konfirmasi server…");
+    const nextMap = await setBusCrewBroadcast(payload);
+    setSending(false);
+    if (!nextMap) {
+      setFeedbackToast("Siaran gagal disimpan. Periksa koneksi dan coba lagi.");
+      return;
+    }
     setBroadcasts({ ...nextMap });
 
     if (alsoPublishFeed && selectedStatus !== "operating") {
@@ -232,12 +243,13 @@ function CrewConsoleContent() {
     setFeedbackToast(
       selectedStatus === "operating"
         ? `Armada ${busCode} (Koridor ${corridorCode}) kembali beroperasi normal.`
-        : `Status "${meta.label}" untuk ${busCode} (Koridor ${corridorCode}) berhasil disiarkan real-time ke Cloud Firestore & Notifikasi Penumpang.`
+        : `Status "${meta.label}" untuk ${busCode} (Koridor ${corridorCode}) sudah tersimpan di server.`
     );
   };
 
-  const handleResumeNormal = (targetBusId: string, targetBusCode: string) => {
-    const nextMap = clearBusCrewBroadcast(targetBusId);
+  const handleResumeNormal = async (targetBusId: string, targetBusCode: string) => {
+    const nextMap = await clearBusCrewBroadcast(targetBusId);
+    if (!nextMap) return setFeedbackToast("Gagal memulihkan status bus di server.");
     setBroadcasts({ ...nextMap });
     setFeedbackToast(
       `Armada ${targetBusCode} dikembalikan ke status Beroperasi Normal.`
@@ -542,11 +554,12 @@ function CrewConsoleContent() {
                       Lokasi Halte Terdekat (Rute {corridorCode})
                     </label>
                     <select
+                      required={selectedStatus==="trouble"}
                       value={selectedStopId}
                       onChange={(e) => setSelectedStopId(e.target.value)}
                       className="w-full rounded-xl bg-white border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-900"
                     >
-                      <option value="">Umum / Sepanjang Jalur</option>
+                      <option value="">{selectedStatus==="trouble" ? "Pilih halte terdekat" : "Umum / Sepanjang Jalur"}</option>
                       {corridorStops.map((stop, idx) => (
                         <option key={stop.id} value={stop.id}>
                           #{idx + 1} · {stop.name}
@@ -561,10 +574,11 @@ function CrewConsoleContent() {
 
           <button
             type="submit"
+            disabled={sending}
             className="w-full py-3 px-4 rounded-2xl bg-[#F58220] hover:bg-[#E07112] text-white text-xs font-extrabold flex items-center justify-center gap-2 active:scale-[0.99] transition shadow-md"
           >
             <Radio className="w-4 h-4" />
-            <span>Siarkan Status Armada Sekarang</span>
+            <span>{sending ? "Mengirim…" : "Siarkan Status Armada Sekarang"}</span>
           </button>
         </form>
 

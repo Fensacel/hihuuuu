@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
-import { Bus, ChevronRight, Clock, MapPin } from "lucide-react";
+import { useMemo, useState } from "react";
+import { ChevronRight, Clock, MapPin } from "lucide-react";
 import type {
   CorridorStatus,
   ServiceType,
@@ -83,7 +83,7 @@ export function RouteDirectoryPanel({
       const inCode = c.code.toLowerCase().includes(q);
       const inName = c.name.toLowerCase().includes(q);
       const inVia = c.via.toLowerCase().includes(q);
-      const inStops = c.stops.some((s) => s.name.toLowerCase().includes(q));
+      const inStops = [...c.stops, ...(c.inboundStops ?? []), ...(c.variants ?? []).flatMap(v => v.stops)].some((s) => s.name.toLowerCase().includes(q));
       return inCode || inName || inVia || inStops;
     });
   }, [corridors, searchQuery, serviceFilter]);
@@ -187,13 +187,13 @@ export function RouteDirectoryPanel({
                     <div className="flex items-center gap-3 font-mono">
                       <span className="inline-flex items-center gap-1">
                         <Clock className="w-3 h-3 text-[#0E3C8C]" />
-                        {corridor.headwayMinutes} mnt
+                        {corridor.headwayMinutes ? corridor.headwayMinutes + " mnt" : "—"}
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <MapPin className="w-3 h-3 text-[#0E3C8C]" />
                         {corridor.stops.length} halte
                       </span>
-                      <span>{corridor.activeFleetCount} armada</span>
+                      <span>{corridor.activeFleetCount} bus simulasi</span>
                     </div>
                     <ChevronRight className="w-4 h-4 shrink-0 text-[#0E3C8C]/60" />
                   </div>

@@ -60,57 +60,14 @@ export function resolveNotificationPrefs(
   };
 }
 
-/**
- * Seed 2 helpful initial notifications so first-time users immediately see
- * how the TIJE Notification Center works.
- */
-function buildInitialNotifications(): AppNotification[] {
-  const now = Date.now();
-  return [
-    {
-      id: "notif-seed-k1-hype",
-      targetUid: "ALL",
-      type: "hype_incident",
-      corridorCode: "1",
-      title: "HYPE · Kendala di Koridor 1 (Dukuh Atas)",
-      body: "18 penumpang melaporkan antrean panjang & bus mogok di ruas Dukuh Atas – Bundaran HI. Tap untuk rute memutar via K6A.",
-      threadId: "thr-k1-dukuh-atas",
-      hubId: "HUB_DUKUH_ATAS",
-      coordinate: [106.8225, -6.2008],
-      actorName: "Sahabat Tije",
-      actorUid: "system-seed",
-      createdAtMs: now - 6 * 60 * 1000,
-      readBy: [],
-    },
-    {
-      id: "notif-seed-k9-pancoran",
-      targetUid: "ALL",
-      type: "hype_incident",
-      corridorCode: "9",
-      title: "Kepadatan Jalur Koridor 9 (Pancoran)",
-      body: "9 penumpang mengonfirmasi antrean padat arah Semanggi. Pantau armada 3D atau gunakan rute alternatif.",
-      threadId: "thr-k9-pancoran",
-      hubId: "HUB_PANCORAN",
-      coordinate: [106.8428, -6.2435],
-      actorName: "Sahabat Tije",
-      actorUid: "system-seed",
-      createdAtMs: now - 14 * 60 * 1000,
-      readBy: [],
-    },
-  ];
-}
-
 function loadLocalNotifications(): AppNotification[] {
   if (typeof window === "undefined") return [];
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return buildInitialNotifications();
-    const parsed = JSON.parse(raw) as AppNotification[];
-    return Array.isArray(parsed) && parsed.length > 0
-      ? parsed
-      : buildInitialNotifications();
+    const parsed = raw ? JSON.parse(raw) as AppNotification[] : [];
+    return Array.isArray(parsed) ? parsed.filter(n => !n.id.startsWith("notif-seed-")) : [];
   } catch {
-    return buildInitialNotifications();
+    return [];
   }
 }
 

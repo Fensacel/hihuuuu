@@ -9,8 +9,11 @@
  */
 
 import * as THREE from "three";
+import { StreetScenery } from "./streetScenery";
 import {
   LANE_WIDTH,
+  hasBusway,
+  BUSWAY_LANE,
   ROAD_WIDTH,
   WEAVE_MAPS,
   buildStageConfig,
@@ -35,6 +38,8 @@ export interface WorldLights {
 }
 
 interface PooledSegment {
+  busLane: THREE.Group;
+  normalDivider: THREE.Group;
   group: THREE.Group;
   sidewalkMeshes: THREE.Mesh[];
   grassVergeMeshes: THREE.Mesh[];
@@ -69,8 +74,8 @@ function createSkyGradientTexture(
 
   const grad = ctx.createLinearGradient(0, 0, 0, 512);
   grad.addColorStop(0.0, topHex);
-  grad.addColorStop(0.36, midHex);
-  grad.addColorStop(0.58, horizonHex);
+  grad.addColorStop(0.20, midHex);
+  grad.addColorStop(0.385, horizonHex);
   grad.addColorStop(1.0, bottomHex);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 64, 512);
@@ -106,7 +111,7 @@ function createAsphaltTexture(): THREE.CanvasTexture | null {
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(3, 3);
+  tex.repeat.set(1, 3);
   tex.anisotropy = 4;
   return tex;
 }
@@ -147,6 +152,7 @@ function createSidewalkKanstinTexture(): THREE.CanvasTexture | null {
   }
 
   const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = 4;
@@ -161,15 +167,15 @@ function createBuswayStencilTexture(): THREE.CanvasTexture | null {
   const ctx = c.getContext("2d");
   if (!ctx) return null;
 
-  ctx.fillStyle = "#3B4A5E";
+  ctx.fillStyle = "#883135";
   ctx.fillRect(0, 0, 256, 512);
 
   ctx.fillStyle = "rgba(15, 23, 42, 0.22)";
   ctx.fillRect(44, 0, 38, 512);
   ctx.fillRect(174, 0, 38, 512);
 
-  ctx.fillStyle = "#1D4ED8";
-  ctx.fillRect(0, 0, 14, 512);
+  ctx.fillStyle = "#FFD395";
+  ctx.fillRect(0, 0, 9, 512);
   ctx.fillStyle = "#F58220";
   ctx.fillRect(242, 0, 14, 512);
 
@@ -280,9 +286,9 @@ function createWindowFacadeTexture(
     mode === "night" ? "#0F172A" : mode === "dusk" ? "#2E2438" : "#334155";
   ctx.fillRect(0, 0, 256, 512);
 
-  const cols = 6;
-  const rows = 15;
-  const padX = 7;
+  const cols = mode === "night" ? 10 : 7;
+  const rows = mode === "night" ? 20 : 16;
+  const padX = 5;
   const padY = 8;
   const w = (256 - padX * (cols + 1)) / cols;
   const h = (512 - padY * (rows + 1)) / rows;
@@ -293,12 +299,12 @@ function createWindowFacadeTexture(
     ctx.fillRect(0, padY + r * (h + padY) - 4, 256, 4);
 
     for (let col = 0; col < cols; col++) {
-      const seed = (r * 31 + col * 17) % 11;
+      const seed = (r * 31 + col * 17 + col*r*13 + r*r) % 11;
       if (mode === "night") {
-        if (seed < 4) ctx.fillStyle = "#FDE047";
+        if (seed < 2) ctx.fillStyle = "#ffcf86";
         else if (seed === 5) ctx.fillStyle = "#38BDF8";
         else if (seed === 6) ctx.fillStyle = "#FDBA74";
-        else ctx.fillStyle = "#1E293B";
+        else ctx.fillStyle = "#121f3d";
       } else if (mode === "dusk") {
         // Warm sunset reflection + golden lit office windows!
         if (seed < 3) ctx.fillStyle = "#FDE047";
@@ -312,7 +318,23 @@ function createWindowFacadeTexture(
     }
   }
 
+  if (mode !== "night") {
+    const sky = ctx.createLinearGradient(0, 0, 0, 512);
+    sky.addColorStop(0, mode === "day" ? "#c8eeff96" : "#ffb87666");
+    sky.addColorStop(0.55, "#c1e9ff18");
+    sky.addColorStop(1, "#09213bad");
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, 256, 512);
+    ctx.fillStyle = "#effcff26";
+    ctx.beginPath();
+    ctx.moveTo(62, 0);
+    ctx.lineTo(173, 0);
+    ctx.lineTo(0, 374);
+    ctx.lineTo(0, 173);
+    ctx.fill();
+  }
   const tex = new THREE.CanvasTexture(c);
+  if(mode!=="day")tex.colorSpace=THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = 4;
@@ -367,7 +389,8 @@ function createRadialSunTexture(innerHex: string, midHex: string): THREE.CanvasT
 
   const grad = ctx.createRadialGradient(128, 128, 12, 128, 128, 126);
   grad.addColorStop(0, innerHex);
-  grad.addColorStop(0.28, midHex);
+  grad.addColorStop(0.27, midHex);
+  grad.addColorStop(0.29, "rgba(255,210,103,0.5)");
   grad.addColorStop(0.6, "rgba(253, 224, 71, 0.16)");
   grad.addColorStop(1, "rgba(253, 224, 71, 0)");
   ctx.fillStyle = grad;
@@ -466,6 +489,8 @@ export class WorldBuilder {
   private belowCityFloor!: THREE.Mesh;
 
   // Horizon & Sky Props
+  private streets = new StreetScenery();
+  private endlessPhase = -1;
   private horizonGroup = new THREE.Group();
   private sunSprite!: THREE.Sprite;
   private skylineMat!: THREE.MeshBasicMaterial;
@@ -475,7 +500,7 @@ export class WorldBuilder {
   private starPoints: THREE.Points | null = null;
 
   // 3D Rain Particles for Tol Becakayu Hujan
-  private rainPoints: THREE.Points | null = null;
+  private rainPoints: THREE.LineSegments | null = null;
   private rainPositions: Float32Array | null = null;
   private rainEnabled = false;
 
@@ -491,11 +516,11 @@ export class WorldBuilder {
     this.lights = lights;
 
     // Prebuild smooth vertical sky gradient textures for every map theme!
-    const tPagi = createSkyGradientTexture("#38BDF8", "#93C5FD", "#E0F2FE", "#FEF9C3");
-    const tSiang = createSkyGradientTexture("#0284C7", "#38BDF8", "#BAE6FD", "#E0F2FE");
-    const tSenja = createSkyGradientTexture("#2E1A47", "#9A3412", "#FB923C", "#431407");
-    const tHujan = createSkyGradientTexture("#0F172A", "#334155", "#475569", "#1E293B");
-    const tMalam = createSkyGradientTexture("#020617", "#0F172A", "#1E1B4B", "#090D1C");
+    const tPagi = createSkyGradientTexture("#398cd8", "#8ad8f6", "#fff0c4", "#ffcba1");
+    const tSiang = createSkyGradientTexture("#1661bf", "#54baf3", "#d5f5ff", "#b4d5ef");
+    const tSenja = createSkyGradientTexture("#342666", "#d46589", "#ffb45c", "#f97a45");
+    const tHujan = createSkyGradientTexture("#101e38", "#425d82", "#9db1c7", "#182645");
+    const tMalam = createSkyGradientTexture("#050b29", "#1e2060", "#772c74", "#090d20");
     if (tPagi) this.skyTextures.pasar_minggu = tPagi;
     if (tSiang) {
       this.skyTextures.sudirman = tSiang;
@@ -548,7 +573,7 @@ export class WorldBuilder {
     this.nightFacadeMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: nightWinTex ?? undefined,
-      emissive: 0xfef08a,
+      emissive: 0xfff9ff,
       emissiveMap: nightWinTex ?? undefined,
       emissiveIntensity: 0.9,
       roughness: 0.28,
@@ -760,10 +785,42 @@ export class WorldBuilder {
       jpo.add(rail);
     }
 
+    // Tension rods connect both arch ribs to the deck in one draw call.
+    const cables = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.036,0.036,1,6),steelMat,22);
+    const rod = new THREE.Matrix4();
+    let index=0;
+    for(const z of [-1.25,1.25]){
+      for(let i=-5;i<=5;i++){
+        const x=i*spanW/12;
+        const length=0.42*Math.sqrt((spanW/2)**2-x*x)-0.17;
+        rod.makeScale(1,length,1).setPosition(x,6.02+length/2,z);
+        cables.setMatrixAt(index++,rod);
+      }
+    }
+    const fascia = new THREE.Mesh(new THREE.BoxGeometry(spanW,0.12,2.67),this.jpoGlowMat);
+    fascia.position.y=5.49;
+    jpo.add(cables,fascia);
     return jpo;
   }
 
-  private _createOverheadGantry(variant: number): THREE.Group {
+  private signs = new Map<MapThemeId, THREE.CanvasTexture | null>();
+
+  private _setGantrySign(group: THREE.Group, theme: MapThemeId) {
+    const labels: Record<MapThemeId, [string, string]> = {
+      skyway: ["CSW  •  TENDEAN", "KORIDOR 13  /  LAYANG"],
+      sudirman: ["SUDIRMAN  •  MONAS", "JALUR KHUSUS BUSWAY"],
+      becakayu_rain: ["CAWANG  •  BEKASI", "TOL BECAKAYU  /  B25"],
+      night_neon: ["THAMRIN  •  KOTA", "AMARI  /  JAKARTA MALAM"],
+      pasar_minggu: ["PASAR MINGGU", "RAGUNAN"],
+      endless: ["JAKARTA", "TJ WEAVE  /  24 JAM"],
+    };
+    if (!this.signs.has(theme)) this.signs.set(theme,createGantrySignTexture(...labels[theme]));
+    const board = group.getObjectByName("direction-board") as THREE.Mesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
+    board.material.map = this.signs.get(theme) ?? null;
+    board.material.needsUpdate = true;
+  }
+
+  private _createOverheadGantry(): THREE.Group {
     const gantry = new THREE.Group();
     const poleMat = new THREE.MeshStandardMaterial({
       color: 0x64748b,
@@ -781,22 +838,15 @@ export class WorldBuilder {
     bar.position.set(0, 6.2, 0);
     gantry.add(bar);
 
-    const signTexts: [string, string][] = [
-      ["SUDIRMAN · MONAS", "JALUR KHUSUS BUSWAY ←"],
-      ["CSW · TENDEAN", "KORIDOR 13 LAYANG · K13"],
-      ["CAWANG · BEKASI", "TOL BECAKAYU · B25 →"],
-    ];
-    const [l1, l2] = signTexts[variant % signTexts.length];
-    const tex = createGantrySignTexture(l1, l2);
     const signMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      map: tex ?? undefined,
       emissive: 0x064e3b,
       emissiveIntensity: 0.25,
       roughness: 0.35,
     });
     const board = new THREE.Mesh(new THREE.BoxGeometry(8.0, 1.95, 0.16), signMat);
     board.position.set(0, 6.0, 0.18);
+    board.name = "direction-board";
     gantry.add(board);
 
     return gantry;
@@ -880,8 +930,8 @@ export class WorldBuilder {
       (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.45 })
     );
 
-    const buswayX = -ROAD_WIDTH / 2 + LANE_WIDTH / 2;
-    const sepX = -ROAD_WIDTH / 2 + LANE_WIDTH;
+    const buswayX = BUSWAY_LANE * LANE_WIDTH;
+    const sepX = buswayX - LANE_WIDTH/2;
 
     for (let i = 0; i < POOL_SIZE; i++) {
       const group = new THREE.Group();
@@ -909,14 +959,16 @@ export class WorldBuilder {
       road.receiveShadow = true;
       group.add(road);
 
-      // Leftmost Busway Lane (-2) with painted "BUSWAY" canvas stencil
+      const busLane = new THREE.Group();
+      const normalDivider = new THREE.Group();
+      group.add(busLane, normalDivider);
       const buswayStrip = new THREE.Mesh(
         new THREE.BoxGeometry(LANE_WIDTH - 0.12, 0.24, SEGMENT_LENGTH),
         this.buswayMat
       );
       buswayStrip.position.set(buswayX, -0.1, 0);
       buswayStrip.receiveShadow = true;
-      group.add(buswayStrip);
+      busLane.add(buswayStrip);
 
       // Dashed Yellow-Black MCB Busway Separator
       for (let d = -8; d <= 8; d += 4) {
@@ -926,16 +978,16 @@ export class WorldBuilder {
         );
         curb.position.set(sepX, 0.14, d);
         curb.castShadow = true;
-        group.add(curb);
+        busLane.add(curb);
       }
 
       // White Lane Dashes + Outer Shoulder Line
-      for (let lIdx = 2; lIdx <= 4; lIdx++) {
+      for (let lIdx = 1; lIdx <= 4; lIdx++) {
         const lx = -ROAD_WIDTH / 2 + lIdx * LANE_WIDTH;
         for (const dz of [-5.5, 5.5]) {
           const dash = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 3.8), dashMat);
           dash.position.set(lx, 0.015, dz);
-          group.add(dash);
+          (lIdx === 4 ? normalDivider : group).add(dash);
         }
       }
       const rightEdgeLine = new THREE.Mesh(
@@ -1086,7 +1138,7 @@ export class WorldBuilder {
         // DEDICATED GLASS SKYSCRAPER TOWER (Sudirman / Tol / Malam Neon)
         const tower = new THREE.Group();
         const bh = 11 + ((i * 7 + (side > 0 ? 5 : 2)) % 15);
-        const bw = 5.2 + ((i * 3) % 3);
+        const bw = 5.2 + ((i * 2) % 3);
         const bd = 9.2 + ((i * 5) % 6);
 
         const body = new THREE.Mesh(new THREE.BoxGeometry(bw, bh, bd), this.dayFacadeMat);
@@ -1118,7 +1170,7 @@ export class WorldBuilder {
 
         // Glowing Videotron Billboard on right-side skyscrapers every 3rd segment
         if (side === 1 && i % 3 === 1) {
-          const bbTex = createBillboardTexture(i);
+          const bbTex = createBillboardTexture(Math.floor(i/3));
           const bbMat = new THREE.MeshStandardMaterial({
             color: 0xffffff,
             map: bbTex ?? undefined,
@@ -1135,10 +1187,11 @@ export class WorldBuilder {
         }
       }
 
-      // Miniature Halte TJ on Left Sidewalk every 4th segment
+      // The platform faces the reserved lane on city segments.
       if (i % 4 === 2) {
         halteGroup = createMiniHalteMesh();
-        halteGroup.position.set(-ROAD_WIDTH / 2 - 1.55, 0.24, 0);
+        halteGroup.rotation.y = Math.PI;
+        halteGroup.position.set(ROAD_WIDTH / 2 + 1.84, 0.26, 0);
         group.add(halteGroup);
       }
 
@@ -1151,15 +1204,18 @@ export class WorldBuilder {
 
       // Green Indonesian Highway Gantry Signboard every 6th segment
       if (i % 6 === 0 && i > 0) {
-        gantryGroup = this._createOverheadGantry(i);
+        gantryGroup = this._createOverheadGantry();
         gantryGroup.position.set(0, 0, 0);
         group.add(gantryGroup);
       }
 
+      this.streets.add(group, i);
       group.position.z = 22 - i * SEGMENT_LENGTH;
       this.scene.add(group);
       this.segments.push({
         group,
+        busLane,
+        normalDivider,
         sidewalkMeshes,
         grassVergeMeshes,
         skyscraperGroups,
@@ -1183,21 +1239,22 @@ export class WorldBuilder {
   }
 
   private _buildRainSystem() {
-    const positions = new Float32Array(RAIN_COUNT * 3);
+    const positions = new Float32Array(RAIN_COUNT * 6);
     for (let i = 0; i < RAIN_COUNT; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * 28;
-      positions[i * 3 + 1] = Math.random() * 18;
-      positions[i * 3 + 2] = -Math.random() * 68 + 14;
+      const k = i * 6;
+      positions[k] = (Math.random() - 0.5) * 28;
+      positions[k+1] = Math.random() * 18;
+      positions[k+2] = -Math.random() * 68 + 14;
+      positions[k+3] = positions[k] + 0.04;
+      positions[k+4] = positions[k+1] + 0.54;
+      positions[k+5] = positions[k+2] - 0.3;
     }
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-    const mat = new THREE.PointsMaterial({
-      color: 0xe0f2fe,
-      size: 0.25,
-      transparent: true,
-      opacity: 0.78,
-    });
-    const points = new THREE.Points(geo, mat);
+    geo.setAttribute("position", new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
+    const points = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({
+      color: 0xc3e9ff, transparent:true, opacity:0.41, depthWrite:false,
+    }));
+    points.frustumCulled = false;
     points.visible = false;
     this.scene.add(points);
     this.rainPoints = points;
@@ -1206,6 +1263,8 @@ export class WorldBuilder {
 
   applyMapTheme(stage: StageConfig, instant = false) {
     this.activeStage = stage;
+    this.endlessPhase = -1;
+    this.streets.setTheme(stage.id);
     const theme: MapThemeId = stage.id;
     this.rainEnabled = Boolean(stage.hasRain);
     if (this.rainPoints) this.rainPoints.visible = this.rainEnabled;
@@ -1259,13 +1318,13 @@ export class WorldBuilder {
     const spriteMat = this.sunSprite.material as THREE.SpriteMaterial;
     if (isSkyway) {
       this.sunSprite.visible = true;
-      this.sunSprite.position.set(2, 18, -24);
-      this.sunSprite.scale.set(58, 58, 1);
+      this.sunSprite.position.set(9, 25, -24);
+      this.sunSprite.scale.set(86, 86, 1);
       spriteMat.color.setHex(0xfde047);
       spriteMat.opacity = 0.95;
     } else if (isNight) {
       this.sunSprite.visible = true;
-      this.sunSprite.position.set(30, 44, -24);
+      this.sunSprite.position.set(12, 51, -24);
       this.sunSprite.scale.set(22, 22, 1);
       spriteMat.color.setHex(0xe0f2fe);
       spriteMat.opacity = 0.85;
@@ -1273,7 +1332,7 @@ export class WorldBuilder {
       this.sunSprite.visible = false;
     } else {
       this.sunSprite.visible = true;
-      this.sunSprite.position.set(32, 46, -24);
+      this.sunSprite.position.set(12, 51, -24);
       this.sunSprite.scale.set(38, 38, 1);
       spriteMat.color.setHex(0xfef08a);
       spriteMat.opacity = 0.9;
@@ -1296,6 +1355,8 @@ export class WorldBuilder {
 
     // Configure every pooled segment
     for (const seg of this.segments) {
+      seg.busLane.visible = hasBusway(theme);
+      seg.normalDivider.visible = !seg.busLane.visible;
       for (const wall of seg.skywayWalls) wall.visible = isSkyway || isToll;
       for (const rail of seg.skywayRails) rail.visible = isSkyway;
       for (const glass of seg.tollGlassPanels) glass.visible = isToll;
@@ -1324,11 +1385,13 @@ export class WorldBuilder {
       }
 
       for (const trim of seg.neonTrims) trim.visible = !isSuburb && !isSkyway;
-      if (seg.halteGroup) seg.halteGroup.visible = !isToll;
-      // Show glowing CSW Skybridge Arch on Koridor 13 Skyway as well as Sudirman & Night!
-      if (seg.jpoGroup) seg.jpoGroup.visible = !isToll;
-      if (seg.gantryGroup)
-        seg.gantryGroup.visible = isToll || isSkyway || isNight || theme === "sudirman";
+      if (seg.halteGroup) seg.halteGroup.visible = !isToll && !isSkyway;
+      // The elevated route has a separate covered station on its own supports.
+      if (seg.jpoGroup) seg.jpoGroup.visible = !isToll && !isSkyway;
+      if (seg.gantryGroup) {
+        seg.gantryGroup.visible = !isSuburb;
+        if (seg.gantryGroup.visible) this._setGantrySign(seg.gantryGroup,theme);
+      }
       if (seg.billboardMesh) seg.billboardMesh.visible = !isSuburb && !isSkyway;
     }
 
@@ -1378,14 +1441,18 @@ export class WorldBuilder {
     if (this.rainEnabled && this.rainPoints && this.rainPositions) {
       const pos = this.rainPositions;
       for (let i = 0; i < RAIN_COUNT; i++) {
-        pos[i * 3] -= 2.2 * dt;
-        pos[i * 3 + 1] -= 30 * dt;
-        pos[i * 3 + 2] += moveZ * 0.45;
-        if (pos[i * 3 + 1] < 0) {
-          pos[i * 3] = (Math.random() - 0.5) * 28;
-          pos[i * 3 + 1] = 16 + Math.random() * 4;
-          pos[i * 3 + 2] = -Math.random() * 64 + 12;
+        const k = i * 6;
+        pos[k] -= 2.2 * dt;
+        pos[k+1] -= 30 * dt;
+        pos[k+2] += moveZ * 0.45;
+        if (pos[k+1] < 0) {
+          pos[k] = (Math.random() - 0.5) * 28;
+          pos[k+1] = 16 + Math.random() * 4;
+          pos[k+2] = -Math.random() * 64 + 12;
         }
+        pos[k+3] = pos[k] + 0.04;
+        pos[k+4] = pos[k+1] + 0.54;
+        pos[k+5] = pos[k+2] - speedMps * 0.008;
       }
       (this.rainPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate =
         true;
@@ -1417,6 +1484,14 @@ export class WorldBuilder {
         this.scene.background = this.skyTextures[texKey]!;
       }
       this._syncLighting(cycleRef, dt * 1.2);
+      if (cycleIdx === this.endlessPhase) return;
+      this.endlessPhase = cycleIdx;
+      this.streets.setTheme(texKey === "skyway" ? "endless" : texKey);
+      this.sunSprite.position.set(cycleIdx === 1 ? 9 : 12, cycleIdx === 1 ? 25 : 51, -24);
+      const diameter = [38, 86, 22][cycleIdx];
+      this.sunSprite.scale.set(diameter, diameter, 1);
+      (this.sunSprite.material as THREE.SpriteMaterial).color.setHex([0xfef08a, 0xfde047, 0xe0f2fe][cycleIdx]);
+      for (const cloud of this.cloudGroups) cloud.visible = cycleIdx !== 2;
       const nightActive = cycleIdx === 2;
       if (this.starPoints) this.starPoints.visible = nightActive;
       this.neonMatCyan.emissiveIntensity = nightActive ? 1.8 : 0.2;

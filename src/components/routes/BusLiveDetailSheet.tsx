@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BatteryCharging,
@@ -30,7 +30,7 @@ interface BusLiveDetailSheetProps {
   onOpenReportForBus: (
     corridorCode: string,
     busCode: string,
-    prefillIncident?: boolean
+    prefillIncident?: boolean,
   ) => void;
 }
 
@@ -45,6 +45,7 @@ export function BusLiveDetailSheet({
   const [alarmToastText, setAlarmToastText] = useState<string | null>(null);
   const [geoError, setGeoError] = useState<string | null>(null);
 
+  const fired = useRef<string | null>(null);
   const isLiveThisBus = liveGpsOverride?.busId === telemetry.id;
   const isDemoMode = isLiveThisBus && liveGpsOverride?.mode === "demo";
   const isRealGps = isLiveThisBus && liveGpsOverride?.mode === "real";
@@ -53,14 +54,24 @@ export function BusLiveDetailSheet({
   useEffect(() => {
     if (!isRealGps) return;
     if (typeof navigator === "undefined" || !navigator.geolocation) {
-      setGeoError(
-        "Geolocation browser tidak tersedia. Gunakan Mode Demo GPS."
-      );
+      onUpdateLiveGps(null);
+      setGeoError("Geolocation browser tidak tersedia. Gunakan Mode Demo GPS.");
       return;
     }
 
+    let active = true;
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
+        if (!active) return;
+        if (pos.coords.accuracy > 150) {
+          setGeoError("Akurasi GPS rendah. Menunggu posisi yang lebih akurat.");
+          onUpdateLiveGps({
+            busId: telemetry.id,
+            mode: "real",
+            isStalled: false,
+          });
+          return;
+        }
         setGeoError(null);
         const userCoord: LngLat = [pos.coords.longitude, pos.coords.latitude];
         onUpdateLiveGps({
@@ -68,47 +79,66 @@ export function BusLiveDetailSheet({
           mode: "real",
           isStalled: isStalledSim,
           userCoord,
-          contributors: 1,
+          timestamp: pos.timestamp,
         });
       },
       () => {
-        setGeoError(
-          "Izin lokasi ditolak — beralih otomatis ke Mode Demo GPS."
-        );
-        onUpdateLiveGps({
-          busId: telemetry.id,
-          mode: "demo",
-          isStalled: isStalledSim,
-          contributors: 3,
-        });
+        if (!active) return;
+        setGeoError("GPS belum tersedia. Periksa izin dan koneksi lokasi.");
+        onUpdateLiveGps(null);
       },
-      { enableHighAccuracy: true, maximumAge: 2000, timeout: 8000 }
+      { enableHighAccuracy: true, maximumAge: 2000, timeout: 8000 },
     );
 
     return () => {
+      active = false;
       navigator.geolocation.clearWatch(watchId);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isRealGps, telemetry.id]);
 
   useEffect(() => {
-    if (!alarmStopId) return;
+    if (!isRealGps) {
+      fired.current = null;
+      setAlarmStopId(null);
+      setAlarmToastText(null);
+    }
+  }, [isRealGps]);
+
+  useEffect(() => {
+    if (
+      telemetry.fixTimestamp !== liveGpsOverride?.timestamp ||
+      !alarmStopId ||
+      fired.current === alarmStopId ||
+      telemetry.dataSource !== "live_gps" ||
+      !isRealGps ||
+      !liveGpsOverride?.userCoord
+    )
+      return;
     const stop = telemetry.orderedStops.find((s) => s.id === alarmStopId);
     if (!stop) return;
     const { triggered, distanceMeters } = checkGeofenceAlarm(
-      telemetry.coordinate,
+      liveGpsOverride.userCoord,
       stop.coordinate,
-      450
+      450,
     );
     if (triggered) {
+      fired.current = alarmStopId;
       setAlarmToastText(
-        `Mendekati Halte ${stop.name} (${distanceMeters}m < 450m). Bersiap turun!`
+        `Mendekati Halte ${stop.name} (${distanceMeters} m). Bersiap turun!`,
       );
       if (typeof navigator !== "undefined" && navigator.vibrate) {
         navigator.vibrate([200, 100, 200]);
       }
     }
-  }, [alarmStopId, telemetry.coordinate, telemetry.orderedStops]);
+  }, [
+    alarmStopId,
+    isRealGps,
+    liveGpsOverride,
+    telemetry.dataSource,
+    telemetry.fixTimestamp,
+    telemetry.orderedStops,
+  ]);
 
   const handleToggleRealGps = () => {
     setGeoError(null);
@@ -119,7 +149,6 @@ export function BusLiveDetailSheet({
         busId: telemetry.id,
         mode: "real",
         isStalled: false,
-        contributors: 1,
       });
     }
   };
@@ -133,7 +162,6 @@ export function BusLiveDetailSheet({
         busId: telemetry.id,
         mode: "demo",
         isStalled: false,
-        contributors: 3,
       });
     }
   };
@@ -145,14 +173,12 @@ export function BusLiveDetailSheet({
         busId: telemetry.id,
         mode: isRealGps ? "real" : "demo",
         isStalled: false,
-        contributors: liveGpsOverride?.contributors ?? 3,
       });
     } else {
       onUpdateLiveGps({
         busId: telemetry.id,
         mode: "demo",
         isStalled: true,
-        contributors: 4,
       });
     }
   };
@@ -166,7 +192,7 @@ export function BusLiveDetailSheet({
             <BellRing className="w-4 h-4 text-white shrink-0 mt-0.5 animate-bounce" />
             <div>
               <div className="text-xs font-extrabold">
-                Alarm Turun Aktif (&lt; 450m)
+                Alarm turun · radius 450 m
               </div>
               <p className="text-[11px] text-orange-50 mt-0.5">
                 {alarmToastText}
@@ -215,12 +241,16 @@ export function BusLiveDetailSheet({
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75" />
                 <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-white" />
               </span>
-              LIVE GPS · {telemetry.crowdContributors} Penumpang
+              GPS perangkat Anda
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 text-blue-50 font-mono text-[10px] font-semibold">
               <span className="w-1.5 h-1.5 rounded-full bg-blue-200" />
-              Estimasi Jadwal
+              {isDemoMode
+                ? "Demo GPS"
+                : isRealGps
+                  ? "Simulasi · menunggu GPS di rute"
+                  : "Simulasi armada"}
             </span>
           )}
 
@@ -267,7 +297,10 @@ export function BusLiveDetailSheet({
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5 flex-wrap">
                   <span>
-                    {OPERATIONAL_STATUS_META[telemetry.crewBroadcast.status].label}
+                    {
+                      OPERATIONAL_STATUS_META[telemetry.crewBroadcast.status]
+                        .label
+                    }
                   </span>
                   {telemetry.crewBroadcast.batteryPercent !== undefined && (
                     <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white text-[#0E3C8C] border border-slate-200">
@@ -357,7 +390,8 @@ export function BusLiveDetailSheet({
                 Armada terdeteksi tertahan (&lt; 5 km/jam)
               </div>
               <p className="text-[11px] text-orange-50 mt-0.5">
-                Bantu penumpang lain di Koridor {telemetry.corridorCode} dengan mengirim kabar lapangan ke Sahabat Tije.
+                Bantu penumpang lain di Koridor {telemetry.corridorCode} dengan
+                mengirim kabar lapangan ke Sahabat Tije.
               </p>
             </div>
           </div>
@@ -367,7 +401,7 @@ export function BusLiveDetailSheet({
               onOpenReportForBus(
                 telemetry.corridorCode,
                 telemetry.busCode,
-                true
+                true,
               )
             }
             className="w-full py-2 px-3 rounded-xl bg-white text-[#0E3C8C] text-xs font-extrabold hover:bg-blue-50 transition"
@@ -382,10 +416,10 @@ export function BusLiveDetailSheet({
         <div className="flex items-center justify-between">
           <span className="text-xs font-extrabold text-[#0E3C8C] flex items-center gap-1.5">
             <Radio className="w-3.5 h-3.5 text-[#F58220]" />
-            Crowdsourced Live GPS
+            Lokasi penumpang
           </span>
           <span className="font-mono text-[10px] text-slate-400">
-            Snap-to-Polyline
+            Kecepatan dan waktu simulasi
           </span>
         </div>
 
@@ -457,10 +491,12 @@ export function BusLiveDetailSheet({
       <div className="rounded-2xl bg-white border border-slate-200 p-3.5">
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-xs font-extrabold text-[#0E3C8C]">
-            Timeline Halte &amp; Alarm Turun (&lt;450m)
+            Halte dan alarm turun (450 m)
           </h3>
           <span className="text-[10px] text-slate-400">
-            Ketuk halte untuk alarm
+            {telemetry.dataSource === "live_gps"
+              ? "Ketuk halte untuk alarm"
+              : "Aktifkan GPS untuk alarm"}
           </span>
         </div>
 
@@ -473,25 +509,18 @@ export function BusLiveDetailSheet({
             const { distanceMeters } = checkGeofenceAlarm(
               telemetry.coordinate,
               stop.coordinate,
-              450
+              450,
             );
 
             return (
               <button
                 key={stop.id}
                 type="button"
+                disabled={!isAlarm && telemetry.dataSource !== "live_gps"}
                 onClick={() => {
-                  if (isAlarm) {
-                    setAlarmStopId(null);
-                    setAlarmToastText(null);
-                  } else {
-                    setAlarmStopId(stop.id);
-                    if (distanceMeters <= 450) {
-                      setAlarmToastText(
-                        `Mendekati Halte ${stop.name} (${distanceMeters}m < 450m). Bersiap turun!`
-                      );
-                    }
-                  }
+                  fired.current = null;
+                  setAlarmToastText(null);
+                  setAlarmStopId(isAlarm ? null : stop.id);
                 }}
                 className={`relative w-full text-left flex items-center justify-between gap-2 py-1.5 px-2.5 rounded-xl transition ${
                   isAlarm
@@ -542,7 +571,7 @@ export function BusLiveDetailSheet({
       <div className="sticky bottom-0 left-0 right-0 pt-2 pb-1 bg-gradient-to-t from-white via-white/95 to-transparent">
         <div className="rounded-2xl bg-white border border-slate-200 px-3 py-2 flex items-center justify-between gap-2 shadow-sm">
           <div className="font-mono text-[11px] text-slate-500">
-            <span>Berangkat</span>{" "}
+            <span>Est. berangkat</span>{" "}
             <span className="font-bold text-slate-900">
               {telemetry.departureTime}
             </span>
@@ -558,7 +587,7 @@ export function BusLiveDetailSheet({
           </button>
 
           <div className="font-mono text-[11px] text-slate-500">
-            <span>Tiba</span>{" "}
+            <span>Est. tiba</span>{" "}
             <span className="font-bold text-slate-900">
               {telemetry.arrivalTime}
             </span>

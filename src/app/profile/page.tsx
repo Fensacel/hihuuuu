@@ -1,5 +1,7 @@
 "use client";
 
+import { useThreadFeed } from "@/lib/useThreadFeed";
+
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -34,7 +36,7 @@ import type {
   TjCorridor,
   UserProfile,
 } from "@/types/tj";
-import { INITIAL_THREADS, TJ_CORRIDORS, TJ_HUBS } from "@/data/mockTjData";
+import { TJ_CORRIDORS, TJ_HUBS } from "@/data/mockTjData";
 import {
   computeHypeScore,
   formatMinutesAgo,
@@ -49,12 +51,9 @@ import {
   saveCustomUserThreads,
 } from "@/lib/userProfileStore";
 import {
-  THREADS_UPDATED_EVENT,
   adminDeleteThread,
-  loadMergedThreads,
   prependThreadToStore,
   saveAllThreads,
-  subscribeThreadsRealtime,
 } from "@/lib/threadStore";
 import {
   dispatchAppNotification,
@@ -83,7 +82,7 @@ function UserProfileContent() {
   const { profile: authProfile, updateProfile, logout } = useAuth();
   const profile = authProfile ?? DEFAULT_USER_PROFILE;
 
-  const [allThreads, setAllThreads] = useState<SocialThread[]>(INITIAL_THREADS);
+  const {threads:allThreads,setThreads:setAllThreads} = useThreadFeed(profile.uid ?? "");
   const [corridors, setCorridors] = useState<TjCorridor[]>(TJ_CORRIDORS);
   const [categoryFilter, setCategoryFilter] = useState<"all" | ThreadCategory>(
     "all"
@@ -186,18 +185,11 @@ function UserProfileContent() {
   }, [profile]);
 
   useEffect(() => {
-    setAllThreads(loadMergedThreads());
 
-    const syncThreads = () => setAllThreads(loadMergedThreads());
-    window.addEventListener("storage", syncThreads);
-    window.addEventListener(THREADS_UPDATED_EVENT, syncThreads);
 
-    const unsubThreads = subscribeThreadsRealtime((cloudThreads) => {
-      setAllThreads(cloudThreads);
-    });
 
     let cancelled = false;
-    fetch("/data/gtfs-corridors.json")
+    fetch("/data/gtfs-corridors.json?v=2")
       .then((res) => (res.ok ? res.json() : null))
       .then((data: TjCorridor[] | null) => {
         if (!cancelled && Array.isArray(data) && data.length > 0) {
@@ -208,9 +200,6 @@ function UserProfileContent() {
 
     return () => {
       cancelled = true;
-      window.removeEventListener("storage", syncThreads);
-      window.removeEventListener(THREADS_UPDATED_EVENT, syncThreads);
-      unsubThreads();
     };
   }, []);
 
@@ -312,7 +301,7 @@ function UserProfileContent() {
   const handleCreateThread = (draft: NewThreadDraft) => {
     const hub = draft.hubId ? TJ_HUBS[draft.hubId] : undefined;
     const newThread: SocialThread = {
-      id: `thr-user-${Date.now().toString(36)}`,
+      id: `thr-user-${crypto.randomUUID()}`,
       category: draft.category,
       corridorCode: draft.corridorCode,
       hubId: draft.hubId,
@@ -325,9 +314,10 @@ function UserProfileContent() {
       authorPhotoURL: profile.photoURL,
       title: draft.title,
       content: draft.content,
+      createdAtMs: Date.now(),
       minutesAgo: 0,
-      echoCount: 1,
-      upvotesCount: 1,
+      echoCount: 0,
+      upvotesCount: 0,
       stillHappeningCount: draft.category === "incident" ? 1 : 0,
       clearedCount: 0,
       status: draft.category === "incident" ? "active" : undefined,

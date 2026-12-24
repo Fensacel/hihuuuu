@@ -1,22 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const GTFS_DIR = process.argv[2] || "c:/Users/ftyvf/Downloads/file_gtfs";
+const GTFS_DIR = process.argv[2] || path.resolve("../file_gtfs");
 const OUT_FILE = path.resolve(process.cwd(), "public/data/gtfs-corridors.json");
-
-const CORE_HUBS = [
-  { id: "HUB_RAGUNAN", coord: [106.819, -6.306], keywords: ["ragunan"] },
-  { id: "HUB_BLOK_M", coord: [106.8019, -6.2433], keywords: ["blok m"] },
-  { id: "HUB_CSW", coord: [106.7987, -6.2385], keywords: ["csw", "asean"] },
-  { id: "HUB_SEMANGGI", coord: [106.8136, -6.2215], keywords: ["semanggi"] },
-  { id: "HUB_KARET", coord: [106.8199, -6.2124], keywords: ["karet"] },
-  { id: "HUB_DUKUH_ATAS", coord: [106.8226, -6.2028], keywords: ["dukuh atas", "galunggung"] },
-  { id: "HUB_TEGAL_MAMPANG", coord: [106.8256, -6.2429], keywords: ["tegal mampang", "tegal parang", "mampang prapatan", "simrug"] },
-  { id: "HUB_KUNINGAN", coord: [106.8295, -6.2286], keywords: ["kuningan"] },
-  { id: "HUB_BALAI_KOTA", coord: [106.8286, -6.1812], keywords: ["balai kota", "monumen nasional", "monas"] },
-  { id: "HUB_CAWANG", coord: [106.8686, -6.2458], keywords: ["cawang"] },
-  { id: "HUB_PANCORAN", coord: [106.8432, -6.2427], keywords: ["pancoran"] },
-];
 
 function parseCsv(filePath) {
   const raw = fs.readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
@@ -101,7 +87,10 @@ function simplifyDP(points, tolerance) {
 }
 
 function roundCoord(c) {
-  return [Math.round(c[0] * 1000000) / 1000000, Math.round(c[1] * 1000000) / 1000000];
+  return [
+    Math.round(c[0] * 1000000) / 1000000,
+    Math.round(c[1] * 1000000) / 1000000,
+  ];
 }
 
 function normalizeHexColor(raw, fallback) {
@@ -121,279 +110,389 @@ function mapServiceType(routeDesc) {
   return "Non-BRT";
 }
 
-function matchHubId(stopName, coord) {
-  const lower = stopName.toLowerCase();
-  for (const hub of CORE_HUBS) {
-    const dist = haversineMeters(coord, hub.coord);
-    if (hub.keywords.some((k) => lower.includes(k)) && dist <= 1350) {
-      return hub.id;
+// Station identities in the TransJakarta feed. Keep nearby platforms with
+// different parents separate, including ASEAN and CSW 1.
+const hubs = new Map(
+  Object.entries({
+    H00191P: "HUB_RAGUNAN",
+    H00014P: "HUB_BLOK_M",
+    H00265P: "HUB_CSW",
+    H00027C: "HUB_SEMANGGI",
+    H00099P: "HUB_KARET",
+    H00047P: "HUB_DUKUH_ATAS",
+    H00246P: "HUB_TEGAL_MAMPANG",
+    H00043P: "HUB_KUNINGAN",
+    H00006P: "HUB_BALAI_KOTA",
+    H00276P: "HUB_CAWANG",
+    H00203S: "HUB_PANCORAN",
+  }),
+);
+const read = (name) => parseCsv(path.join(GTFS_DIR, name + ".txt"));
+const routes = read("routes").filter(
+  (r) => !EXCLUDED_ROUTE_DESCS.has(r.route_desc),
+);
+const stops = new Map(
+  read("stops").map((s) => [
+    s.stop_id,
+    {
+      stationId: s.parent_station || s.stop_id,
+      name: s.stop_name,
+      coordinate: roundCoord([+s.stop_lon, +s.stop_lat]),
+    },
+  ]),
+);
+const transfers = new Map();
+for (const t of read("transfers")) {
+  if (t.transfer_type !== "0") continue;
+  const src = stops.get(t.from_stop_id).stationId;
+  const dest = stops.get(t.to_stop_id).stationId;
+  if (!transfers.has(src)) transfers.set(src, new Set());
+  transfers.get(src).add(dest);
+}
+const group = (rows, key) => Map.groupBy(rows, (row) => row[key]);
+const calendars = new Map(
+  read("calendar").map((row) => [
+    row.service_id,
+    {
+      weekdays: [
+        "sunday",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+      ]
+        .map((day) => row[day])
+        .join(""),
+      start: row.start_date,
+      end: row.end_date,
+    },
+  ]),
+);
+const trips = group(read("trips"), "route_id");
+const times = group(read("stop_times"), "trip_id");
+const frequencies = group(read("frequencies"), "trip_id");
+for (const rows of times.values())
+  rows.sort((a, b) => +a.stop_sequence - +b.stop_sequence);
+const shapes = group(read("shapes"), "shape_id");
+
+// Fit the entire sequence, including repeated stops, to increasing shape
+// indices. A greedy nearest vertex can select the return portion of a loop.
+function align(trip) {
+  const rows = times.get(trip.trip_id);
+  const raw = (shapes.get(trip.shape_id) ?? [])
+    .sort((a, b) => +a.shape_pt_sequence - +b.shape_pt_sequence)
+    .map((p) => roundCoord([+p.shape_pt_lon, +p.shape_pt_lat]));
+  // GTFS may have long straight segments without a vertex at the stop.
+  // Insert their projections before matching in sequence order.
+  const projections = new Map();
+  for (const row of rows) {
+    const [x, y] = stops.get(row.stop_id).coordinate;
+    let best = Infinity,
+      pos,
+      projected;
+    for (let i = 1; i < raw.length; i++) {
+      const [ax, ay] = raw[i - 1],
+        dx = raw[i][0] - ax,
+        dy = raw[i][1] - ay;
+      const t = Math.min(
+        1,
+        Math.max(0, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)),
+      );
+      const px = ax + t * dx,
+        py = ay + t * dy;
+      const dist = (x - px) ** 2 + (y - py) ** 2;
+      if (dist < best) {
+        best = dist;
+        pos = i - 1 + t;
+        projected = roundCoord([px, py]);
+      }
     }
-    if (dist <= 300) return hub.id;
+    if (pos != null && !Number.isInteger(pos)) projections.set(pos, projected);
   }
-  return undefined;
+  const shape = [...raw.map((pt, i) => [i, pt]), ...projections]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, pt]) => pt);
+  if (shape.length < rows.length)
+    throw Error("Incomplete shape for " + trip.trip_id);
+  const parents = [];
+  let cost = new Float64Array(shape.length);
+  for (const [i, row] of rows.entries()) {
+    const [x, y] = stops.get(row.stop_id).coordinate;
+    const prev = new Int32Array(shape.length);
+    const next = new Float64Array(shape.length).fill(Infinity);
+    let best = i - 1;
+    for (let j = i; j < shape.length; j++) {
+      if (i && cost[j - 1] < cost[best]) best = j - 1;
+      prev[j] = best;
+      next[j] =
+        (i ? cost[best] : 0) + (shape[j][0] - x) ** 2 + (shape[j][1] - y) ** 2;
+    }
+    parents.push(prev);
+    cost = next;
+  }
+  let j = cost.indexOf(Math.min(...cost));
+  const indexes = [];
+  for (let i = rows.length - 1; i >= 0; --i) {
+    indexes[i] = j;
+    j = parents[i][j];
+  }
+  // Anchor outliers to the published stop when the supplied shape misses it.
+  // Do not silently snap a stop hundreds of metres to a different street.
+  const approximate = new Set();
+  for (const [i, j] of indexes.entries()) {
+    const target = stops.get(rows[i].stop_id).coordinate;
+    if (haversineMeters(target, shape[j]) > 100) {
+      console.warn(
+        "Approximate geometry near",
+        trip.trip_id,
+        rows[i].stop_sequence,
+        stops.get(rows[i].stop_id).name,
+      );
+      shape[j] = target;
+      approximate.add(i);
+    }
+  }
+  return { shape, indexes, approximate };
 }
 
-console.log(`Reading GTFS from ${GTFS_DIR}...`);
-const routes = parseCsv(path.join(GTFS_DIR, "routes.txt"));
-const trips = parseCsv(path.join(GTFS_DIR, "trips.txt"));
-const stops = parseCsv(path.join(GTFS_DIR, "stops.txt"));
-const frequencies = parseCsv(path.join(GTFS_DIR, "frequencies.txt"));
-
-// Index stops
-const stopMap = new Map();
-for (const s of stops) {
-  const lat = Number(s.stop_lat);
-  const lon = Number(s.stop_lon);
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-  stopMap.set(s.stop_id, {
-    id: s.stop_id,
-    name: s.stop_name,
-    coordinate: roundCoord([lon, lat]),
+function normalize(label) {
+  if (label === "JIS") return "jakartainternationalstadium";
+  return label
+    .toLowerCase()
+    .split(/ via | jalur /)[0]
+    .replace(/^(terminal|term\.|stasiun|st\.)\s+/, "")
+    .replace(/\W/g, "");
+}
+function matches(a, b) {
+  const x = normalize(a),
+    y = normalize(b);
+  return (
+    x &&
+    y &&
+    (x === y ||
+      (Math.min(x.length, y.length) >= 5 && (x.includes(y) || y.includes(x))))
+  );
+}
+function patterns(trip) {
+  const rows = times.get(trip.trip_id);
+  const part = (first, last, headsign) => ({
+    trip,
+    first,
+    last,
+    headsign: headsign || trip.trip_headsign,
+    start: stops.get(rows[first].stop_id),
+    end: stops.get(rows[last].stop_id),
   });
-}
-
-// Index headway & operating hours from frequencies.txt
-const freqByTrip = new Map();
-for (const f of frequencies) {
-  const headwaySec = Number(f.headway_secs);
-  const existing = freqByTrip.get(f.trip_id);
-  if (!existing) {
-    freqByTrip.set(f.trip_id, {
-      minHeadwayMin: Number.isFinite(headwaySec) && headwaySec > 0 ? Math.max(3, Math.round(headwaySec / 60)) : 8,
-      hasNight: f.start_time >= "22:00:00" || f.end_time >= "23:00:00",
-    });
-  } else if (f.start_time >= "22:00:00" || f.end_time >= "23:00:00") {
-    existing.hasNight = true;
+  const head = rows[0].stop_headsign;
+  // JAK.73-L03 changes headsign only at the final stop in this feed.
+  // R06 begins at the Pasar Rebo turnaround of that same loop.
+  if (trip.trip_id === "JAK.73-L03" && rows.at(-1).stop_headsign !== head) {
+    const turn = rows.findIndex((row) => row.stop_id === "B00019P");
+    if (turn > 0)
+      return [
+        part(0, turn, head),
+        part(turn, rows.length - 1, rows.at(-1).stop_headsign),
+      ];
   }
-}
-
-// Index stop_times by trip_id (streaming line-by-line for speed)
-const stopTimesByTrip = new Map();
-{
-  const raw = fs.readFileSync(path.join(GTFS_DIR, "stop_times.txt"), "utf8").replace(/^\uFEFF/, "");
-  const lines = raw.replace(/\r/g, "").split("\n");
-  const headers = splitCsvLine(lines[0]).map((h) => h.trim());
-  const tripIdx = headers.indexOf("trip_id");
-  const seqIdx = headers.indexOf("stop_sequence");
-  const stopIdx = headers.indexOf("stop_id");
-
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line) continue;
-    const cols = line.split(",");
-    const tid = cols[tripIdx];
-    const sid = cols[stopIdx];
-    const seq = Number(cols[seqIdx]);
-    if (!tid || !sid) continue;
-    let arr = stopTimesByTrip.get(tid);
-    if (!arr) {
-      arr = [];
-      stopTimesByTrip.set(tid, arr);
+  const change = rows.findIndex((r) => r.stop_headsign !== head);
+  if (change < 0) return [part(0, rows.length - 1, head)];
+  // Some loops repeat the terminal for boarding, others visit it once.
+  const stop = (i) => stops.get(rows[i].stop_id);
+  let turn = change - 1;
+  const repeated = stop(turn).stationId === stop(change).stationId;
+  if (!repeated && !matches(stop(turn).name, head)) {
+    for (const i of [change, change - 2]) {
+      if (i > 0 && i < rows.length - 1 && matches(stop(i).name, head)) {
+        turn = i;
+        break;
+      }
     }
-    arr.push({ seq, stopId: sid });
   }
-  for (const arr of stopTimesByTrip.values()) {
-    arr.sort((a, b) => a.seq - b.seq);
-  }
+  return [
+    part(0, turn, head),
+    part(repeated ? change : turn, rows.length - 1, rows[change].stop_headsign),
+  ].filter((p) => p.last > p.first);
 }
 
-// Group trips by route_id
-const tripsByRoute = new Map();
-for (const t of trips) {
-  let arr = tripsByRoute.get(t.route_id);
-  if (!arr) {
-    arr = [];
-    tripsByRoute.set(t.route_id, arr);
-  }
-  arr.push(t);
+// direction_id alone is insufficient (e.g. both K5 trips use 0).
+// Prefer complete regular trips, then complementary sections of a loop.
+function selectPair(all, origin, destination) {
+  const options = all.flatMap(patterns);
+  const score = (p, a, b) =>
+    (matches(p.headsign, b) ? 1200 : 0) +
+    (matches(p.start.name, a) ? 500 : 0) +
+    (matches(p.end.name, b) ? 500 : 0) +
+    (p.trip.service_id === "SH" ? 350 : 0) +
+    (/-R\d/.test(p.trip.trip_id) ? 250 : 0) +
+    p.last -
+    p.first;
+  const best = (list, a, b) =>
+    list.sort((x, y) => score(y, a, b) - score(x, a, b))[0];
+  const out = best(options, origin, destination);
+  const returning = options.filter(
+    (p) =>
+      p !== out &&
+      (p.trip === out.trip ||
+        (haversineMeters(p.start.coordinate, out.end.coordinate) < 1800 &&
+          haversineMeters(p.end.coordinate, out.start.coordinate) < 1800 &&
+          haversineMeters(p.start.coordinate, out.end.coordinate) <
+            haversineMeters(p.start.coordinate, out.start.coordinate))),
+  );
+  const pairedLoop = returning.find((p) => p.trip === out.trip);
+  if (pairedLoop) return [out, pairedLoop];
+  return [out, best(returning, destination, origin)];
 }
 
-// Pick representative outbound & inbound trip for each route
-const neededShapeIds = new Set();
-const selectedTripsByRoute = new Map();
-
-for (const r of routes) {
-  if (EXCLUDED_ROUTE_DESCS.has((r.route_desc || "").trim())) continue;
-  const rTrips = tripsByRoute.get(r.route_id) || [];
-  if (rTrips.length === 0) continue;
-
-  const scoreTrip = (t) => {
-    const stCount = (stopTimesByTrip.get(t.trip_id) || []).length;
-    const isRegular = t.service_id === "SH" ? 1000 : 0;
-    const hasShape = t.shape_id ? 500 : 0;
-    return isRegular + hasShape + stCount;
-  };
-
-  const dir0 = rTrips.filter((t) => t.direction_id === "0").sort((a, b) => scoreTrip(b) - scoreTrip(a));
-  const dir1 = rTrips.filter((t) => t.direction_id === "1").sort((a, b) => scoreTrip(b) - scoreTrip(a));
-
-  const outTrip = dir0[0] || rTrips.sort((a, b) => scoreTrip(b) - scoreTrip(a))[0];
-  const inTrip = dir1[0] || null;
-
-  if (outTrip?.shape_id) neededShapeIds.add(outTrip.shape_id);
-  if (inTrip?.shape_id) neededShapeIds.add(inTrip.shape_id);
-  selectedTripsByRoute.set(r.route_id, { outTrip, inTrip, allTrips: rTrips });
-}
-
-// Parse ONLY needed shapes from shapes.txt
-const shapesMap = new Map();
-{
-  const raw = fs.readFileSync(path.join(GTFS_DIR, "shapes.txt"), "utf8").replace(/^\uFEFF/, "");
-  const lines = raw.replace(/\r/g, "").split("\n");
-  const headers = splitCsvLine(lines[0]).map((h) => h.trim());
-  const idIdx = headers.indexOf("shape_id");
-  const seqIdx = headers.indexOf("shape_pt_sequence");
-  const latIdx = headers.indexOf("shape_pt_lat");
-  const lonIdx = headers.indexOf("shape_pt_lon");
-
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line) continue;
-    const cols = line.split(",");
-    const sid = cols[idIdx];
-    if (!neededShapeIds.has(sid)) continue;
-    const lat = Number(cols[latIdx]);
-    const lon = Number(cols[lonIdx]);
-    const seq = Number(cols[seqIdx]);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-    let arr = shapesMap.get(sid);
-    if (!arr) {
-      arr = [];
-      shapesMap.set(sid, arr);
+const connectivity = new Map();
+function buildPattern(p, code, serviceType) {
+  if (!p) return { stops: [], coordinates: [] };
+  const { shape, indexes, approximate } = align(p.trip);
+  const coordinates = [shape[indexes[p.first]]];
+  const rows = times.get(p.trip.trip_id);
+  const sequence = [];
+  for (let i = p.first; i <= p.last; i++) {
+    const row = rows[i];
+    const info = stops.get(row.stop_id);
+    if (i > p.first) {
+      const segment = shape.slice(indexes[i - 1], indexes[i] + 1);
+      coordinates.push(...simplifyDP(segment, 0.00003).slice(1));
     }
-    arr.push([lon, lat, seq]);
-  }
-  for (const [sid, arr] of shapesMap.entries()) {
-    arr.sort((a, b) => a[2] - b[2]);
-    const rawCoords = arr.map((p) => [p[0], p[1]]);
-    // High-precision ~3.3m tolerance so every road curve, roundabout, and flyover hugs the exact basemap road
-    const simplified = simplifyDP(rawCoords, 0.00003).map(roundCoord);
-    shapesMap.set(sid, simplified);
-  }
-}
-
-// Build corridor records & compute stop-to-corridor connectivity
-const corridors = [];
-const stopNameToCorridors = new Map();
-
-for (const r of routes) {
-  if (EXCLUDED_ROUTE_DESCS.has((r.route_desc || "").trim())) continue;
-  const code = r.route_short_name || r.route_id;
-  const sel = selectedTripsByRoute.get(r.route_id);
-  if (!sel || !sel.outTrip) continue;
-
-  const serviceType = mapServiceType(r.route_desc);
-  const outSt = stopTimesByTrip.get(sel.outTrip.trip_id) || [];
-  const rawStops = [];
-  const seenNames = new Set();
-
-  const seenHubs = new Set();
-  for (const item of outSt) {
-    const sInfo = stopMap.get(item.stopId);
-    if (!sInfo) continue;
-    // Deduplicate consecutive identical stop names
-    const key = sInfo.name.toLowerCase();
-    if (seenNames.has(key)) continue;
-    seenNames.add(key);
-
-    let hubId = matchHubId(sInfo.name, sInfo.coordinate);
-    if (hubId && seenHubs.has(hubId)) {
-      hubId = undefined;
-    } else if (hubId) {
-      seenHubs.add(hubId);
-    }
-    rawStops.push({
-      id: `${code.toLowerCase()}-${sInfo.id}`,
-      name: sInfo.name,
-      ...(hubId ? { hubId } : {}),
-      coordinate: sInfo.coordinate,
-      connectedCorridors: [code],
+    const station = info.stationId;
+    if (!connectivity.has(station)) connectivity.set(station, new Set());
+    if (i < p.last && row.pickup_type !== "1")
+      connectivity.get(station).add(code);
+    sequence.push({
+      id: p.trip.trip_id + ":" + row.stop_sequence,
+      ...info,
+      hubId: hubs.get(station),
+      transferTo: transfers.has(station)
+        ? [...transfers.get(station)]
+        : undefined,
+      platformId: row.stop_id,
+      headsign: p.variant ? row.stop_headsign : undefined,
+      shapeIndex: coordinates.length - 1,
+      approximate: approximate.has(i) || undefined,
+      noPickup: row.pickup_type === "1" || undefined,
+      noDropOff: row.drop_off_type === "1" || undefined,
       isBrtIntegrated: serviceType === "BRT Utama",
     });
-
-    let cSet = stopNameToCorridors.get(key);
-    if (!cSet) {
-      cSet = new Set();
-      stopNameToCorridors.set(key, cSet);
-    }
-    cSet.add(code);
   }
-
-  let outboundCoordinates = shapesMap.get(sel.outTrip.shape_id) || [];
-  if (outboundCoordinates.length < 2) {
-    outboundCoordinates = rawStops.map((s) => s.coordinate);
-  }
-  if (outboundCoordinates.length < 2) continue;
-
-  const isDualTrackGeometry = Boolean(
-    sel.inTrip &&
-      sel.inTrip.shape_id &&
-      sel.inTrip.shape_id !== sel.outTrip.shape_id &&
-      shapesMap.get(sel.inTrip.shape_id)?.length >= 2
+  return { stops: sequence, coordinates };
+}
+function tripService(trip) {
+  const freq = frequencies.get(trip.trip_id) ?? [];
+  const seconds = freq.map((f) => Number(f.headway_secs)).filter((x) => x > 0);
+  return {
+    headwayMinutes: seconds.length
+      ? Math.max(1, Math.round(Math.min(...seconds) / 60))
+      : 0,
+    hours:
+      freq
+        .map((f) => f.start_time.slice(0, 5) + "–" + f.end_time.slice(0, 5))
+        .join(", ") || "Tidak tersedia",
+  };
+}
+const corridors = [];
+for (const r of routes) {
+  const code = r.route_short_name || r.route_id;
+  const serviceType = mapServiceType(r.route_desc);
+  const [origin, destination] = r.route_long_name
+    .split(/\s+via\s+/i)[0]
+    .split(/\s+[-–]\s+/);
+  const [out, back] = selectPair(
+    trips.get(r.route_id),
+    origin,
+    destination || "",
   );
-
-  // Store inboundCoordinates only when dual-track to keep JSON compact (client reverses outbound for single-track)
-  const inboundCoordinates = isDualTrackGeometry
-    ? shapesMap.get(sel.inTrip.shape_id)
-    : [];
-
-  const longName = r.route_long_name || code;
-  const parts = longName.split(/\s+[-–]\s+/);
-  const origin = parts[0]?.trim() || rawStops[0]?.name || longName;
-  const destination =
-    parts[1]?.split(/\s+via\s+/i)[0]?.trim() ||
-    rawStops[rawStops.length - 1]?.name ||
-    longName;
-  const viaMatch = longName.match(/\bvia\s+(.+)$/i);
-  const via = viaMatch ? viaMatch[1].trim() : `${origin} – ${destination}`;
-
-  const freqInfo = freqByTrip.get(sel.outTrip.trip_id);
-  const hasAmari =
-    sel.allTrips.some((t) => (t.service_id || "").includes("AMARI") || (t.trip_id || "").includes("M")) ||
-    Boolean(freqInfo?.hasNight) ||
-    ["1", "2", "3", "5", "6", "7", "8", "9", "10", "13"].includes(code);
-
-  const headwayMinutes =
-    freqInfo?.minHeadwayMin ??
-    (serviceType === "BRT Utama" ? 5 : serviceType === "Transjabodetabek" ? 10 : 12);
-
-  const defaultStatus =
-    code === "1" || code === "9"
-      ? "disrupted"
-      : ["6B", "B25", "13E", "3F", "5C"].includes(code)
-        ? "crowded"
-        : "smooth";
-
-  const color = normalizeHexColor(r.route_color, "#18181B");
-  const textColor = normalizeHexColor(r.route_text_color, "#FFFFFF");
-
+  const calendar = calendars.get(out.trip.service_id);
+  if (!calendar || (back && back.trip.service_id !== out.trip.service_id)) {
+    throw new Error("Check directional service calendars for " + code);
+  }
+  const forward = buildPattern(out, code, serviceType);
+  const reverse = buildPattern(back, code, serviceType);
+  // Preserve special services that cover platforms missing from the main
+  // pair. Never splice part of a variant into a regular trip.
+  const covered = new Set(
+    [...forward.stops, ...reverse.stops].map((s) => s.platformId),
+  );
+  const variants = [];
+  const candidates = trips
+    .get(r.route_id)
+    .slice()
+    .sort(
+      (a, b) =>
+        Number(b.service_id === "SH") - Number(a.service_id === "SH") ||
+        times.get(b.trip_id).length - times.get(a.trip_id).length,
+    );
+  for (const trip of candidates) {
+    const rows = times.get(trip.trip_id);
+    if (rows.every((row) => covered.has(row.stop_id))) continue;
+    const pattern = buildPattern(
+      { trip, first: 0, last: rows.length - 1, variant: true },
+      code,
+      serviceType,
+    );
+    for (const s of pattern.stops) covered.add(s.platformId);
+    variants.push({
+      ...pattern,
+      tripId: trip.trip_id,
+      calendar: calendars.get(trip.service_id),
+      headsign: trip.trip_headsign,
+      ...tripService(trip),
+    });
+  }
+  const service = tripService(out.trip);
   corridors.push({
     code,
-    name: `${origin} – ${destination}`,
-    origin,
-    destination,
-    via,
+    calendar,
+    variants,
+    name: r.route_long_name.replace(" - ", " – "),
+    origin: out.start.name,
+    destination: out.end.name,
+    via: r.route_long_name.split(/\s+via\s+/i)[1] || out.headsign,
+    outboundHeadsign: out.headsign,
+    inboundHeadsign: back?.headsign,
     serviceType,
-    color,
-    textColor,
-    status: defaultStatus,
-    headwayMinutes,
-    operatingHours: hasAmari ? "05:00 – 22:00 (AMARI 24J)" : "05:00 – 22:00",
-    isDualTrackGeometry,
-    activeFleetCount: serviceType === "BRT Utama" ? 8 : serviceType === "Transjabodetabek" ? 6 : 4,
-    stops: rawStops,
-    outboundCoordinates,
-    inboundCoordinates,
+    color: normalizeHexColor(r.route_color, "#18181B"),
+    textColor: normalizeHexColor(r.route_text_color, "#FFFFFF"),
+    status: "smooth",
+    headwayMinutes: service.headwayMinutes,
+    inboundService: back ? tripService(back.trip) : undefined,
+    operatingHours:
+      service.hours +
+      (trips
+        .get(r.route_id)
+        .some((t) =>
+          frequencies
+            .get(t.trip_id)
+            ?.some(
+              (f) => f.start_time >= "22:00:00" || f.end_time >= "23:00:00",
+            ),
+        )
+        ? " (AMARI)"
+        : ""),
+    isDualTrackGeometry: Boolean(back),
+    activeFleetCount:
+      serviceType === "BRT Utama"
+        ? 8
+        : serviceType === "Transjabodetabek"
+          ? 6
+          : 4,
+    stops: forward.stops,
+    inboundStops: reverse.stops,
+    outboundCoordinates: forward.coordinates,
+    inboundCoordinates: reverse.coordinates,
   });
 }
-
-// Populate connectedCorridors on each stop from global stopNameToCorridors
 for (const c of corridors) {
-  for (const s of c.stops) {
-    const set = stopNameToCorridors.get(s.name.toLowerCase());
-    if (set) {
-      s.connectedCorridors = Array.from(set).sort().slice(0, 8);
-    }
+  for (const stop of [
+    ...c.stops,
+    ...c.inboundStops,
+    ...c.variants.flatMap((v) => v.stops),
+  ]) {
+    stop.connectedCorridors = [...connectivity.get(stop.stationId)].sort();
   }
 }
 
@@ -424,7 +523,10 @@ fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
 fs.writeFileSync(OUT_FILE, JSON.stringify(corridors));
 
 const sizeKb = Math.round(fs.statSync(OUT_FILE).size / 1024);
-console.log(`Generated ${corridors.length} GTFS corridors -> ${OUT_FILE} (${sizeKb} KB)`);
+console.log(
+  `Generated ${corridors.length} GTFS corridors -> ${OUT_FILE} (${sizeKb} KB)`,
+);
 const counts = {};
-for (const c of corridors) counts[c.serviceType] = (counts[c.serviceType] || 0) + 1;
+for (const c of corridors)
+  counts[c.serviceType] = (counts[c.serviceType] || 0) + 1;
 console.log("Breakdown:", counts);

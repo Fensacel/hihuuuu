@@ -1,0 +1,477 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { readFileSync } from "node:fs";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.startsWith("@/")) {
+      const url = new URL(
+        "../src/" + specifier.slice(2) + ".ts",
+        import.meta.url,
+      ).href;
+      return { url, format: "module-typescript", shortCircuit: true };
+    }
+    return next(specifier, context);
+  },
+});
+const { buildTransitStopCatalog, findBestTjRoute: route } = await import(
+  "@/lib/tjTransitRouter"
+);
+const { INITIAL_THREADS, TJ_HUBS } = await import("@/data/mockTjData");
+const data = JSON.parse(
+  readFileSync(new URL("../public/data/gtfs-corridors.json", import.meta.url)),
+);
+const corridor = (code) => data.find((c) => c.code === code);
+const id = (lines, name) =>
+  buildTransitStopCatalog(lines).find((s) => s.name === name)?.id;
+for (const [code, from, to, back] of [
+  ["9", "Penjaringan", "Pluit", "Pinang Ranti"],
+  ["5", "Pademangan", "Ancol", "Kampung Melayu"],
+  ["8", "Juanda", "Pasar Baru", "Lebak Bulus"],
+  ["10", "Cawang Cililitan", "PGC", "Tanjung Priok"],
+]) {
+  test(code + " uses GTFS headsign in both directions", () => {
+    const lines = [corridor(code)];
+    const a = id(lines, from),
+      b = id(lines, to);
+    assert.ok(a && b);
+    assert.equal(
+      route(lines, [], a, b)?.legs[0].directionHeadsign,
+      "arah " + to,
+    );
+    assert.equal(
+      route(lines, [], b, a)?.legs[0].directionHeadsign,
+      "arah " + back,
+    );
+  });
+}
+test("K1 keeps the regular trip and directional stops", () => {
+  const c = corridor("1");
+  assert.deepEqual(
+    c.stops.slice(-3).map((s) => s.name),
+    ["Taman Sari", "Glodok", "Kali Besar"],
+  );
+  assert.ok(c.inboundStops.some((s) => s.name === "Harmoni Arah Selatan"));
+  assert.ok(!c.stops.some((s) => s.name === "Harmoni Arah Selatan"));
+});
+test("6V preserves asymmetric stops and distinguishes Asean from Masjid Agung", () => {
+  const c = corridor("6V");
+  assert.ok(!c.stops.some((s) => s.name === "Asean"));
+  assert.ok(c.inboundStops.some((s) => s.name === "Asean"));
+  const lines = [corridor("1"), c];
+  assert.ok(id(lines, "Masjid Agung"));
+  assert.ok(
+    !buildTransitStopCatalog(lines)
+      .find((s) => s.id === "HUB_CSW")
+      .corridors.includes("13"),
+  );
+});
+test("do not invent return service on 7R", () => {
+  const lines = [corridor("7R")];
+  const start = "Penjaringan";
+  assert.ok(id(lines, start) && id(lines, "Pluit"));
+  assert.equal(route(lines, [], id(lines, "Pluit"), id(lines, start)), null);
+});
+test("an unrelated incident never becomes an avoided incident", () => {
+  const result = route(data, INITIAL_THREADS, "HUB_BLOK_M", "HUB_CSW");
+  assert.deepEqual(result.avoidedIncidents, []);
+  assert.equal(result.isDetour, false);
+});
+const point = (name, x, y = 0) => ({
+  name,
+  id: name,
+  stationId: name,
+  coordinate: [106 + x / 1000, -6 + y / 1000],
+  connectedCorridors: [],
+  isBrtIntegrated: true,
+});
+const line = (code, stops) => ({
+  ...corridor("1"),
+  variants: [],
+  code,
+  stops,
+  inboundHeadsign: undefined,
+  inboundStops: [],
+  origin: stops[0].name,
+  destination: stops.at(-1).name,
+  outboundCoordinates: stops.map((s) => s.coordinate),
+  inboundCoordinates: [],
+  status: "smooth",
+  outboundHeadsign: stops.at(-1).name,
+});
+const a = point("Alpha", 0),
+  b = point("Beta", 12),
+  c = point("Charlie", 24);
+const incident = {
+  id: "i",
+  category: "incident",
+  status: "active",
+  corridorCode: "A",
+  coordinate: b.coordinate,
+  stopName: "Beta",
+};
+test("a direct alternative can avoid an incident, and resolving it restores the normal route", () => {
+  const lines = [
+    line("A", [a, b, c]),
+    line("B", [a, point("Other", 12, 10), c]),
+  ];
+  const from = id(lines, a.name),
+    to = id(lines, c.name);
+  const result = route(lines, [incident], from, to);
+  assert.equal(result.legs[0].corridorCode, "B");
+  assert.equal(result.isDetour, true);
+  assert.equal(
+    route(lines, [{ ...incident, status: "resolved" }], from, to).legs[0]
+      .corridorCode,
+    "A",
+  );
+});
+test("unavoidable incident is reported, not claimed as avoided", () => {
+  const lines = [line("A", [a, b, c])];
+  const result = route(lines, [incident], id(lines, a.name), id(lines, c.name));
+  assert.deepEqual(result.avoidedIncidents, []);
+  assert.equal(result.remainingIncidents.length, 1);
+});
+test("station changes include a walk and may not skip an intermediate stop", () => {
+  const lines = [line("A", [a, b]), line("B", [point("Beta Timur", 13), c])];
+  const result = route(lines, [], id(lines, a.name), id(lines, c.name));
+  assert.equal(result.transfers.length, 1);
+  assert.equal(result.transfers[0].toStopName, "Beta Timur");
+  assert.ok(result.transfers[0].walkMeters > 100);
+  assert.equal(result.transfers[0].officialTransfer, false);
+});
+test("a danger along a walking transfer counts even when both bus legs miss it", () => {
+  const lines = [
+    line("A", [a, { ...point("West", 7), transferTo: ["East"] }]),
+    line("B", [point("East", 17), c]),
+  ];
+  const danger = { ...incident, severity: "danger" };
+  const regular = route(lines, [danger], a.id, c.id, false);
+  assert.equal(regular.transfers[0].officialTransfer, true);
+  assert.equal(regular.remainingIncidents.length, 1);
+  const alternative = line("C", [a, point("North", 12, 42), c]);
+  const detour = route([...lines, alternative], [danger], a.id, c.id);
+  assert.equal(detour.legs[0].corridorCode, "C");
+  assert.deepEqual(detour.avoidedIncidents, regular.remainingIncidents);
+});
+test("walks to board and reach destination are displayed", () => {
+  const lines = [
+    line("A", [point("Start", 1), point("End", 23)]),
+    line("B", [a, point("Elsewhere", 0, 30)]),
+    line("C", [point("Far", 24, 30), c]),
+  ];
+  const result = route(lines, [], id(lines, a.name), id(lines, c.name));
+  assert.ok(result.startWalk?.meters > 100 && result.endWalk?.meters > 100);
+});
+test("repeated station cannot jump from first to last occurrence", () => {
+  const lines = [line("A", [a, b, point("Loop", 16, 8), b, c])];
+  const result = route(lines, [], id(lines, a.name), id(lines, c.name));
+  assert.deepEqual(result.legs[0].stopNames, [
+    "Alpha",
+    "Beta",
+    "Loop",
+    "Beta",
+    "Charlie",
+  ]);
+});
+
+test("switching lines at a shared incident location does not avoid it", () => {
+  const x = route(data, INITIAL_THREADS, "HUB_BLOK_M", "HUB_BALAI_KOTA");
+  assert.ok(x);
+  assert.ok(x.avoidedIncidents.some((s) => s.includes("Dukuh Atas")));
+  assert.ok(!x.legs.some((l) => l.stopNames.includes("Dukuh Atas")));
+  assert.ok(!x.avoidedIncidents.some((s) => s.includes("Pancoran")));
+});
+test("GTFS station locations stay close to the mapped polyline", () => {
+  for (const line of data)
+    for (const [seq, poly] of [
+      [line.stops, line.outboundCoordinates],
+      [line.inboundStops, line.inboundCoordinates],
+    ]) {
+      let idx = -1;
+      for (const s of seq) {
+        assert.ok(s.shapeIndex > idx, s.id);
+        idx = s.shapeIndex;
+        const [x, y] = poly[idx];
+        assert.ok(
+          Math.hypot(x - s.coordinate[0], y - s.coordinate[1]) < 0.00095,
+          s.id,
+        );
+      }
+    }
+});
+test("JAK.73 also serves Pasar Rebo from Jambore on the recorded loop", () => {
+  const j = corridor("JAK.73");
+  assert.equal(j.inboundHeadsign, "Pasar Rebo");
+  assert.equal(j.inboundStops.at(-1).name, "Akses Bawah Flyover Raya Bogor");
+});
+const { forServiceDay } = await import("@/lib/transitGraph");
+for (const day of ["2026-12-22", "2026-12-19", "2026-12-20"]) {
+  test(
+    day +
+      " all hub pairs have continuous legs and the incident comparison is exact",
+    () => {
+      const available = forServiceDay(data, new Date(day + "T03:00:00Z"));
+      const hubs = Object.keys(TJ_HUBS);
+      assert.equal(hubs.length, 11);
+      for (const a of hubs)
+        for (const b of hubs) {
+          if (a === b) continue;
+          const regular = route(available, INITIAL_THREADS, a, b, false);
+          const result = route(available, INITIAL_THREADS, a, b, true);
+          assert.ok(regular && result, a + " -> " + b);
+          assert.deepEqual(
+            result.avoidedIncidents.sort(),
+            regular.remainingIncidents
+              .filter((x) => !result.remainingIncidents.includes(x))
+              .sort(),
+          );
+          if (result.id === regular.id) assert.equal(result.isDetour, false);
+          for (const x of [regular, result]) {
+            assert.equal(x.legs.length, x.transfers.length + 1);
+            x.legs.forEach((leg, i) => {
+              const c = available.find(
+                (entry) => entry.code === leg.corridorCode,
+              );
+              assert.ok(c, "unavailable service " + leg.corridorCode);
+              const seq = [
+                c.stops,
+                c.inboundStops,
+                ...c.variants.map((v) => v.stops),
+              ].find((list) =>
+                list.some(
+                  (s, j) =>
+                    s.name === leg.fromStopName &&
+                    leg.stopNames.every(
+                      (name, k) => list[j + k]?.name === name,
+                    ),
+                ),
+              );
+              assert.ok(seq, "nonconsecutive stops on " + leg.corridorCode);
+              if (i > 0 && x.legs[i - 1].toHubId !== leg.fromHubId)
+                assert.ok(x.transfers[i - 1].walkMeters > 0);
+            });
+          }
+        }
+    },
+  );
+}
+test("GTFS transfer between Bendungan Hilir and Semanggi remains a walk", () => {
+  const lines = [corridor("1"), corridor("9")];
+  const x = route(lines, [], "HUB_BLOK_M", "HUB_CAWANG", false);
+  assert.equal(x.transfers[0].stopName, "Bendungan Hilir");
+  assert.equal(x.transfers[0].toStopName, "Semanggi");
+  assert.equal(x.transfers[0].officialTransfer, true);
+  assert.ok(x.transfers[0].walkMeters > 0);
+});
+
+test("service day follows calendar.txt in Jakarta, including 13E and 7T", async () => {
+  const graph = await import("@/lib/transitGraph");
+  const tue = graph.forServiceDay(data, new Date("2026-12-22T03:00:00Z"));
+  const sun = graph.forServiceDay(data, new Date("2026-12-19T18:00:00Z"));
+  for (const code of ["13E", "7T"]) {
+    assert.ok(!tue.some((c) => c.code === code));
+    assert.ok(sun.some((c) => c.code === code));
+  }
+  assert.ok(
+    tue.some((c) => c.code === "7R") && !sun.some((c) => c.code === "7R"),
+  );
+});
+test("no boarding or alighting at a restricted stop", () => {
+  const lines = [line("A", [a, { ...b, noPickup: true, noDropOff: true }, c])];
+  assert.equal(route(lines, [], id(lines, a.name), id(lines, b.name)), null);
+  assert.equal(route(lines, [], id(lines, b.name), id(lines, c.name)), null);
+  assert.ok(route(lines, [], id(lines, a.name), id(lines, c.name)));
+});
+test("a stale or off-corridor position is never treated as passenger GPS", async () => {
+  const gps = await import("@/lib/liveGpsEngine");
+  assert.equal(gps.hasLiveFix(300, 1000, 2000), false);
+  assert.equal(gps.hasLiveFix(10, 1000, 45000), false);
+  assert.equal(gps.hasLiveFix(10, 1000, 2000), true);
+});
+test("post age and hype change without another Firestore write", async () => {
+  const h = await import("@/lib/hypeEngine");
+  const thread = { ...INITIAL_THREADS[0], createdAtMs: 100000, minutesAgo: 0 };
+  const aged = h.ageThread(thread, 3700000);
+  assert.equal(aged.minutesAgo, 60);
+  assert.ok(h.computeHypeScore(aged) < h.computeHypeScore(thread));
+});
+test("concurrent comments and votes preserve the latest server changes", async () => {
+  const h = await import("@/lib/hypeEngine");
+  const original = { ...INITIAL_THREADS[0], comments: [], echoCount: 1 };
+  const latest = {
+    ...original,
+    echoCount: 2,
+    comments: [{ id: "first" }],
+    archived: true,
+  };
+  const updated = { ...original, echoCount: 2, comments: [{ id: "second" }] };
+  const merged = h.mergeThreadEdit(latest, original, updated);
+  assert.equal(merged.echoCount, 3);
+  assert.equal(merged.archived, true);
+  assert.deepEqual(
+    merged.comments.map((c) => c.id),
+    ["first", "second"],
+  );
+});
+
+test("weekday-only 11W variant appears on weekdays and connects St. Klender 3", async () => {
+  const { forServiceDay } = await import("@/lib/transitGraph");
+  const lines = [corridor("11W")];
+  const tue = forServiceDay(lines, new Date("2026-12-22T03:00:00Z"));
+  const sun = forServiceDay(lines, new Date("2026-12-20T03:00:00Z"));
+  const a = id(tue, "St. Klender 3"),
+    b = id(tue, "Tanah Koja");
+  assert.ok(a && b);
+  assert.ok(!id(sun, "St. Klender 3"));
+  const result = route(tue, [], a, b, false);
+  assert.equal(
+    result.legs[0].directionHeadsign,
+    "arah Pulo Gadung via St. Klender",
+  );
+  assert.ok(result.legs[0].variant);
+});
+test("weekday and weekend incident detours avoid Dukuh Atas without suggesting unavailable variants", async () => {
+  const { forServiceDay } = await import("@/lib/transitGraph");
+  for (const day of ["2026-12-22", "2026-12-19", "2026-12-20"]) {
+    const lines = forServiceDay(data, new Date(day + "T03:00:00Z"));
+    const x = route(lines, INITIAL_THREADS, "HUB_BLOK_M", "HUB_BALAI_KOTA");
+    assert.ok(x.isDetour);
+    assert.equal(x.remainingIncidents.length, 0);
+    assert.ok(!x.legs.some((l) => l.stopNames.includes("Dukuh Atas")));
+    if (day === "2026-12-22")
+      assert.ok(!x.legs.some((l) => l.corridorCode === "13E"));
+  }
+});
+
+test("route detail, timing and map share the selected trip", async () => {
+  const { selectTrip } = await import("@/lib/transitGraph");
+  const c = corridor("6V");
+  const inbound = selectTrip(c, "inbound");
+  assert.equal(inbound.headsign, "Ragunan");
+  assert.ok(inbound.stops.some((s) => s.name === "Asean"));
+  assert.equal(inbound.coordinates, c.inboundCoordinates);
+  const special = selectTrip(corridor("11W"), "11W-L02");
+  assert.ok(special.stops.some((s) => s.name === "St. Klender 3"));
+  assert.equal(special.hours, "05:00–22:00");
+  assert.equal(selectTrip(corridor("7R"), "inbound").headsign, "Pluit");
+});
+test("arrival information uses the actual inbound stop order and current WIB", async () => {
+  const { prepareCorridor, telemetryForBus } = await import(
+    "@/lib/busTelemetry"
+  );
+  const prep = prepareCorridor(corridor("9"));
+  const bus = {
+    direction: "inbound",
+    speedKmh: 25,
+    baseSpeedKmh: 25,
+    distanceMeters: 0,
+    delayMinutes: 0,
+  };
+  const snap = telemetryForBus(
+    bus,
+    prep,
+    null,
+    Date.parse("2026-12-22T08:34:00Z"),
+  );
+  assert.equal(snap.prevStopName, "Pluit");
+  assert.equal(snap.nextStopName, "Penjaringan");
+  assert.equal(snap.prevStopTime, "15:34");
+  assert.match(snap.directionLabel, /Pinang Ranti/);
+});
+
+for (const [code, a, b, head, back] of [
+  ["1W", "Petamburan", "Ancol", "Ancol", "Blok M Jalur 4"],
+  [
+    "3D",
+    "Jembatan Tiga 2",
+    "Penjaringan",
+    "Penjaringan via Tubagus Angke",
+    "Taman Kota",
+  ],
+  [
+    "3E",
+    "Sekolah Pah Tsung",
+    "Sentraland Cengkareng",
+    "Sentraland Cengkareng",
+    "Puri Kembangan",
+  ],
+  [
+    "7W",
+    "Cawang Soetoyo 1",
+    "St. Kereta Cepat Halim",
+    "St. Kereta Cepat Halim",
+    "Cawang",
+  ],
+  [
+    "11Q",
+    "Walikota Jakarta Timur 1",
+    "Pulo Gebang",
+    "Pulo Gebang",
+    "Kampung Melayu",
+  ],
+  [
+    "14A",
+    "Jembatan Item",
+    "Jakarta International Stadium",
+    "JIS",
+    "Monumen Nasional",
+  ],
+  [
+    "JAK.59",
+    "Jln. Gading Sengon Raya 2",
+    "Rawa Sengon",
+    "Rawa Sengon",
+    "Rawamangun",
+  ],
+  [
+    "JAK.106",
+    "Jln. Malaka Raya 3",
+    "Term. Klender",
+    "Term. Klender",
+    "Term. Kampung Melayu",
+  ],
+]) {
+  test(
+    code + " routes to its terminal using the correct directional trip",
+    () => {
+      const c = corridor(code),
+        lines = [c];
+      const terminal = id(lines, b);
+      const forward = route(lines, [], id(lines, a), terminal);
+      assert.equal(forward?.legs[0].directionHeadsign, "arah " + head);
+      assert.equal(forward?.legs[0].toStopName, b);
+      const reverse = route(
+        lines,
+        [],
+        terminal,
+        id(lines, c.inboundStops[1].name),
+      );
+      assert.equal(reverse?.legs[0].directionHeadsign, "arah " + back);
+    },
+  );
+}
+
+test("walking the last metres does not avoid a disruption at the destination", () => {
+  for (const [from, to] of [
+    ["HUB_BLOK_M", "HUB_DUKUH_ATAS"],
+    ["HUB_DUKUH_ATAS", "HUB_BLOK_M"],
+  ]) {
+    const x = route(data, INITIAL_THREADS, from, to, true);
+    const y = route(data, INITIAL_THREADS, from, to, false);
+    assert.equal(x.id, y.id);
+    assert.equal(x.isDetour, false);
+    assert.ok(x.remainingIncidents.some((s) => s.includes("Dukuh Atas")));
+  }
+});
+test("an express segment crossing a reported location still encounters that incident", () => {
+  const lines = [line("A", [a, b, c]), line("B", [a, c])];
+  const x = route(
+    lines,
+    [{ ...incident, hubId: "HUB_CSW" }],
+    id(lines, "Alpha"),
+    id(lines, "Charlie"),
+  );
+  assert.equal(x.remainingIncidents.length, 1);
+});

@@ -1,5 +1,7 @@
 "use client";
 
+import { allStops } from "@/lib/transitGraph";
+
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -69,7 +71,7 @@ export function CreateThreadModal({
   );
 
   const corridorStops = useMemo(
-    () => selectedCorridor?.stops ?? [],
+    () => selectedCorridor ? allStops(selectedCorridor) : [],
     [selectedCorridor]
   );
 
@@ -89,6 +91,7 @@ export function CreateThreadModal({
     setSeverity("normal");
     setLostFoundType("lost");
     setCorridorCode(initialCorridorCode);
+    setSelectedStopId("");
     setBusCode(initialBusCode);
     setImageUrl(undefined);
     setImageSizeKb(null);
@@ -111,7 +114,7 @@ export function CreateThreadModal({
     }
     const stillValid = corridorStops.some((s) => s.id === selectedStopId);
     if (!stillValid) {
-      setSelectedStopId(corridorStops[0].id);
+      setSelectedStopId("");
     }
   }, [open, corridorStops, selectedStopId]);
 
@@ -356,12 +359,13 @@ export function CreateThreadModal({
                 Halte ({corridorStops.length} Rute {corridorCode})
               </label>
               <select
+                required={category === "incident"}
                 aria-label="Halte pada koridor terpilih"
                 value={selectedStopId}
                 onChange={(e) => setSelectedStopId(e.target.value)}
                 className="w-full rounded-xl bg-[#F3F6FB] border border-slate-200 px-2.5 py-2 text-xs font-semibold text-slate-900"
               >
-                <option value="">Umum / Sepanjang Jalur</option>
+                <option value="">{category==="incident" ? "Pilih halte terdekat" : "Umum / Sepanjang Jalur"}</option>
                 {corridorStops.map((stop, idx) => (
                   <option key={stop.id} value={stop.id}>
                     #{idx + 1} · {stop.name}

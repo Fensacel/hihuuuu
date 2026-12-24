@@ -1,5 +1,7 @@
 "use client";
 
+import { useThreadFeed } from "@/lib/useThreadFeed";
+
 import React, { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -27,7 +29,7 @@ import type {
   UserProfile,
   UserRole,
 } from "@/types/tj";
-import { INITIAL_THREADS, TJ_CORRIDORS } from "@/data/mockTjData";
+import { TJ_CORRIDORS } from "@/data/mockTjData";
 import {
   computeHypeScore,
   formatMinutesAgo,
@@ -36,7 +38,6 @@ import {
   resolveFollowUpStatus,
 } from "@/lib/hypeEngine";
 import {
-  THREADS_UPDATED_EVENT,
   adminAddModeratorReply,
   adminDeleteThread,
   adminSetArchived,
@@ -44,9 +45,7 @@ import {
   adminSetIncidentResolved,
   adminSetIncidentSeverity,
   isThreadCompleted,
-  loadMergedThreads,
   saveAllThreads,
-  subscribeThreadsRealtime,
 } from "@/lib/threadStore";
 import {
   CREW_BROADCAST_EVENT,
@@ -89,7 +88,7 @@ function AdminDashboardContent() {
   const { profile, logout } = useAuth();
 
   const [sectionTab, setSectionTab] = useState<AdminSectionTab>("moderation");
-  const [threads, setThreads] = useState<SocialThread[]>(INITIAL_THREADS);
+  const {threads,setThreads,more,loadMore} = useThreadFeed();
   const [corridors, setCorridors] = useState<TjCorridor[]>(TJ_CORRIDORS);
   const [crewBroadcasts, setCrewBroadcasts] = useState<
     Record<string, BusCrewBroadcast>
@@ -106,26 +105,19 @@ function AdminDashboardContent() {
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
-    setThreads(loadMergedThreads());
     setCrewBroadcasts(loadCrewBroadcasts());
 
-    const syncThreads = () => setThreads(loadMergedThreads());
     const syncCrew = () => setCrewBroadcasts(loadCrewBroadcasts());
 
-    window.addEventListener("storage", syncThreads);
     window.addEventListener("storage", syncCrew);
-    window.addEventListener(THREADS_UPDATED_EVENT, syncThreads);
     window.addEventListener(CREW_BROADCAST_EVENT, syncCrew);
 
-    const unsubThreads = subscribeThreadsRealtime((cloudThreads) => {
-      setThreads(cloudThreads);
-    });
     const unsubCrew = subscribeCrewBroadcastsRealtime((cloudMap) => {
       setCrewBroadcasts(cloudMap);
     });
 
     let cancelled = false;
-    fetch("/data/gtfs-corridors.json")
+    fetch("/data/gtfs-corridors.json?v=2")
       .then((res) => (res.ok ? res.json() : null))
       .then((data: TjCorridor[] | null) => {
         if (!cancelled && Array.isArray(data) && data.length > 0) {
@@ -136,11 +128,8 @@ function AdminDashboardContent() {
 
     return () => {
       cancelled = true;
-      window.removeEventListener("storage", syncThreads);
       window.removeEventListener("storage", syncCrew);
-      window.removeEventListener(THREADS_UPDATED_EVENT, syncThreads);
       window.removeEventListener(CREW_BROADCAST_EVENT, syncCrew);
-      unsubThreads();
       unsubCrew();
     };
   }, []);
@@ -338,8 +327,9 @@ function AdminDashboardContent() {
     commitThreads(next, "Balasan resmi Moderator berhasil dikirim + notifikasi ke pelapor.");
   };
 
-  const handleResumeCrewBus = (busId: string, busCode: string) => {
-    const nextMap = clearBusCrewBroadcast(busId);
+  const handleResumeCrewBus = async (busId: string, busCode: string) => {
+    const nextMap = await clearBusCrewBroadcast(busId);
+    if (!nextMap) return setToast("Gagal memulihkan status bus di server.");
     setCrewBroadcasts({ ...nextMap });
     setToast(`Armada ${busCode} dikembalikan ke Beroperasi Normal.`);
   };
@@ -677,6 +667,7 @@ function AdminDashboardContent() {
                 </div>
                 <span className="font-mono text-[11px] text-slate-500">
                   {visibleThreads.length} utas ditampilkan
+                  {more && <button className="ml-2 font-bold text-blue-900" onClick={loadMore}>Muat lebih banyak</button>}
                 </span>
               </div>
 

@@ -1,21 +1,22 @@
-# Product Requirements Document (PRD) — TJ PULSE 3D
+# TJ PULSE 3D
 
-## 1. Ringkasan Produk
-**TJ PULSE 3D** adalah pusat informasi operasional, pelacakan armada 3D real-time, perencana rute transit memutar (*incident-aware*), dan linimasa komunitas real-time yang dirancang **100% khusus untuk ekosistem TransJakarta (TJ)**.
+Aplikasi ini membantu penumpang TransJakarta memeriksa arah bus, halte yang dilewati, titik pindah, dan pilihan perjalanan saat ada laporan gangguan.
 
-## 2. Cakupan Operasional (100% TransJakarta)
-- **Strict TJ-Only Scope:** Tidak memuat KRL, MRT, LRT, atau integrasi rel eksternal.
-- **Area Fokus:** Poros Pusat–Selatan & Penyangga Jakarta yang terdiri dari 6 koridor terhubung:
-  - **Koridor 1** (`BRT Utama`): Blok M – Kota via Sudirman – Thamrin – Monas
-  - **Koridor 6A** (`BRT Utama`): Ragunan – Balai Kota via Kuningan / HR Rasuna Said
-  - **Koridor 6B** (`BRT Utama`): Ragunan – Balai Kota via Semanggi – Sudirman
-  - **Koridor 9** (`BRT Utama`): Pinang Ranti – Pluit via Cawang – Pancoran – Gatot Subroto
-  - **Koridor 13** (`BRT Utama`): CBD Ciledug – Tegal Mampang (Jalur Layang)
-  - **Rute B25** (`Transjabodetabek`): Bekasi – Dukuh Atas via Tol Becakayu
-- **Simpul Integrasi BRT:** `HUB_BLOK_M`, `HUB_CSW`, `HUB_SEMANGGI`, `HUB_KARET`, `HUB_DUKUH_ATAS`, `HUB_TEGAL_MAMPANG`, `HUB_KUNINGAN`, `HUB_BALAI_KOTA`, `HUB_CAWANG`, `HUB_PANCORAN`.
+## Data perjalanan
 
-## 3. Fitur Utama
-1. **Peta 3D White-Clay & 60fps Fleet Engine:** Visualisasi peta monokrom 3D dengan pergerakan armada PP lajur kiri Indonesia, Zoom LOD (`>= 13.8`), viewport culling, dan pin insiden radar.
-2. **Live Bus Telemetry & Crowdsourced GPS:** Detail armada 3 kolom, mode *"Saya di Armada Ini"* (`watchPosition` + snap-to-polyline + Demo GPS & Simulasi Tertahan), serta geofencing alarm turun radius `< 450m`.
-3. **Linimasa Komunitas Ala Threads + Hype Engine:** Skor velocity deterministik untuk eskalasi otomatis `HYPE · RAMAI` ke *Collapsible Obsidian Incident Banner*, balasan berjenjang, serta *Dual-Track Lifecycle* (voting insiden *Masih Terjadi* vs *Sudah Lancar* & tindak lanjut aspirasi).
-4. **Incident-Aware Intra-TJ Multi-Hop Dijkstra Router:** Perencana rute transit memutar (`maxTransfers = 2`) yang secara reaktif menghindari ruas/halte dengan insiden aktif (`+60 mnt` penalti) dan langsung pulih saat insiden dinyatakan *Sudah Lancar*.
+- Data GTFS lokal yang dipakai mencakup 211 koridor, terdiri atas 31 BRT Utama, 18 Transjabodetabek, 64 Non-BRT, dan 98 Mikrotrans. Royaltrans, Rusun, dan Bus Wisata di luar cakupan.
+- Ada 490 pola perjalanan terpilih dengan 7.723 peron. Satu koridor bisa memiliki pola pergi, pulang, dan varian dengan halte yang berbeda. Untuk 7R, 7T, 7U, dan 9ST, data terpilih tidak memiliki pola pulang terpisah.
+- Arah pada papan tujuan dapat berbeda dari nama halte terakhir. Contohnya, pola reguler koridor 1 arah Kota berakhir di Kali Besar dalam data ini.
+- Perencana memeriksa hari layanan menurut WIB. Jam dan selang kedatangan bersifat informatif. Pilihan perjalanan belum menjamin ada bus yang berangkat pada jam pencarian.
+
+## Kriteria perjalanan
+
+1. Detail arah, daftar halte, dan jalur di peta harus berasal dari pola yang sama. Penumpang hanya boleh naik dan turun sesuai aturan peron.
+2. Setiap pergantian bus menampilkan lokasi turun dan naik. Jalan kaki di awal, saat transit antarhalte, dan di akhir masuk dalam estimasi. Koneksi di luar daftar transfer GTFS dibatasi 280 meter garis lurus. Penumpang perlu mengecek akses penyeberangan dan jalur pejalan kaki.
+3. Perencana membandingkan jalur biasa dengan alternatif. Klaim gangguan terhindari memerlukan bukti bahwa perjalanan biasa melewati lokasi tersebut dan perjalanan terpilih tidak melewatinya. Laporan di asal atau tujuan tetap ditampilkan.
+4. Saran memutar berasal dari laporan komunitas. Pengalihan resmi operator, penutupan jalan terkini, dan posisi armada operator memerlukan sumber operasional tersendiri.
+5. Peta membedakan simulasi dari GPS perangkat penumpang. Alarm turun radius 450 meter hanya menggunakan GPS perangkat yang memenuhi syarat. Geometri di dekat Sekolah Katolik Abdi Siswa pada JAK.30 merupakan perkiraan.
+
+## Komunitas
+
+Linimasa memuat laporan bertahap dan tetap memantau insiden aktif. Umur laporan diperbarui per menit. Petugas mendapat konfirmasi setelah penyimpanan berhasil. Data contoh untuk pengujian dipisahkan dari laporan pengguna.
