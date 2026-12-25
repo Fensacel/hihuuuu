@@ -106,12 +106,103 @@ export function halfLength(cfg: VehicleConfig) {
         : 5.25;
 }
 
+export const DOOR_HALF_WIDTH = 0.73;
+export const DOOR_TOP = 2.82;
+
+// The detailed map layer instantiates door leaves separately. Build real
+// recesses with a floor and an aisle so passengers can pass into the body.
+function boardingShell(
+  parts: Parts,
+  cfg: VehicleConfig,
+  half: number,
+  doors: { centers: readonly number[]; floor: number },
+) {
+  const box = parts.box.bind(parts);
+  const { centers, floor } = doors;
+  const height = DOOR_TOP - floor;
+  box(
+    cfg.bodyBottom,
+    0,
+    (floor + 0.36) / 2,
+    0,
+    2.48,
+    floor - 0.36,
+    2 * half - 0.02,
+  );
+  box(ink, 0, floor - 0.04, 0, 2.51, 0.08, 2 * half - 0.02);
+  box(ink, 0, floor + height / 2, 0, 0.14, height, half * 2 - 0.02);
+  let start = -half;
+  for (const door of [...centers, half + DOOR_HALF_WIDTH]) {
+    const end = door - DOOR_HALF_WIDTH;
+    const length = end - start;
+    const z = (start + end) / 2;
+    box(cfg.bodyBottom, 0, (floor + 1.51) / 2, z, 2.48, 1.51 - floor, length);
+    box(cfg.bodyTop, 0, 1.29, z, 2.49, 0.48, length);
+    box(ink, 0, 2.16, z, 2.48, 1.34, length);
+    const panes = Math.max(1, Math.round(length / 1.36));
+    const pitch = length / panes;
+    for (const side of sides) {
+      for (let i = 0; i < panes; i++) {
+        box(
+          glass,
+          side * 1.24,
+          2.12,
+          start + pitch * (i + 0.5),
+          0.024,
+          1.19,
+          pitch - 0.075,
+        );
+      }
+      if (floor < 0.87)
+        box(cfg.stripe, side * 1.246, 0.87, z, 0.022, 0.082, length);
+      if (door < half) {
+        box(
+          0xffbd26,
+          side * 1.24,
+          floor,
+          door,
+          0.12,
+          0.06,
+          2 * DOOR_HALF_WIDTH,
+        );
+        for (const edge of sides)
+          box(
+            0xffb62e,
+            side * 1.06,
+            floor + height / 2,
+            door + edge * 0.67,
+            0.05,
+            height,
+            0.05,
+          );
+      }
+    }
+    start = door + DOOR_HALF_WIDTH;
+  }
+  if (floor >= 0.87) box(cfg.stripe, 0, 0.87, 0, 2.51, 0.08, half * 2 - 0.14);
+}
+
+export function createDoorLeaf(floor: number) {
+  const p = new Parts();
+  const h = DOOR_TOP - floor;
+  const y = floor + h / 2;
+  p.box(ink, 0, y, 0, 0.066, h, DOOR_HALF_WIDTH);
+  p.box(0x3c6987, 0, y + 0.05, 0, 0.08, h - 0.28, DOOR_HALF_WIDTH - 0.105);
+  p.box(0xa5d4e2, 0, y + 0.4, 0, 0.085, 0.065, DOOR_HALF_WIDTH - 0.11);
+  p.box(0xffbd26, 0, floor + 0.13, 0, 0.09, 0.095, DOOR_HALF_WIDTH - 0.04);
+  return new THREE.Mesh(
+    p.merge(),
+    new THREE.MeshStandardMaterial({ vertexColors: true }),
+  );
+}
+
 // Two detail levels share the same proportions. In map mode even the wheels
 // are combined with the shell for one instanced draw per fleet type.
 export function createBusModel(
   cfg: VehicleConfig,
   mapMode = false,
   headsign?: string,
+  mapDoors?: { centers: readonly number[]; floor: number },
 ) {
   const root = new THREE.Group();
   root.name = "TJ-" + cfg.id;
@@ -135,12 +226,17 @@ export function createBusModel(
     const z = (start + end) / 2,
       length = end - start;
     body(ink, 0, 0.46, z, 2.27, 0.29, length - 0.19, 0.08);
-    body(base, 0, 0.95, z, 2.48, 1.13, length - 0.02, 0.14);
-    body(cfg.bodyTop, 0, 1.29, z, 2.49, 0.48, length - 0.015, 0.09);
-    body(ink, 0, 2.13, z, 2.48, 1.46, length, 0.13);
+    if (mapDoors) {
+      boardingShell(solid, cfg, half, mapDoors);
+    } else {
+      body(base, 0, 0.95, z, 2.48, 1.13, length - 0.02, 0.14);
+      body(cfg.bodyTop, 0, 1.29, z, 2.49, 0.48, length - 0.015, 0.09);
+      body(ink, 0, 2.13, z, 2.48, 1.46, length, 0.13);
+    }
     body(cfg.bodyTop, 0, 2.94, z, 2.47, 0.26, length - 0.025, 0.12);
     body(trim, 0, 2.82, z, 2.48, 0.067, length - 0.14);
     for (const side of sides) {
+      if (mapDoors) continue;
       const panes = mini ? 3 : Math.max(2, Math.round((length - 0.3) / 1.32));
       const pitch = (length - 0.28) / panes;
       for (let j = 0; j < panes; j++) {

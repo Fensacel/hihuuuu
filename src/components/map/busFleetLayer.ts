@@ -4,11 +4,23 @@ import {
   type CustomLayerInterface,
   type Map as TransitMap,
 } from "maplibre-gl";
-import { createBusModel, halfLength } from "@/lib/vehicles/tjBus";
+import {
+  createBusModel,
+  createDoorLeaf,
+  DOOR_HALF_WIDTH,
+  halfLength,
+} from "@/lib/vehicles/tjBus";
+import { createShelter } from "@/lib/vehicles/tjShelter";
+import { createPlatformCrowd } from "@/lib/vehicles/passengers";
+import { boardingFrame, doorCenters, doorTravel } from "@/lib/boarding";
+import type { StopPlacement } from "@/lib/busTelemetry";
 import { getVehicleConfig, type VehicleId } from "@/lib/weave3d/gameConfig";
 import type { SimulatedBus, ServiceType } from "@/types/tj";
 
 type FleetItem = { bus: SimulatedBus; service: ServiceType; selected: boolean };
+const HIGH_FLOOR = 1.04,
+  LOW_FLOOR = 0.49;
+const sides = [-1, 1];
 
 // Local east, up, south axes map to Mercator x, z, y respectively.
 // Rotating a -Z nose by negative yaw sends a bearing of 90 degrees east.
@@ -21,13 +33,41 @@ export function attachFleetLayer(map: TransitMap) {
   const matrix = new THREE.Matrix4();
   const anchor = new THREE.Matrix4();
   const size = new THREE.Vector3();
+  const local = new THREE.Matrix4();
+  const docked = new Map<SimulatedBus, StopPlacement>();
+  let crowd: ReturnType<typeof createPlatformCrowd> | undefined;
   const batches = new Map<
-    VehicleId,
-    { mesh: THREE.InstancedMesh; length: number }
+    | VehicleId
+    | "platform"
+    | "shelter"
+    | "fadedPlatform"
+    | "fadedShelter"
+    | "openPlatform"
+    | "openShelter"
+    | "platformRoof"
+    | "shelterRoof"
+    | "highLeaf"
+    | "lowLeaf"
+    | "lowCoach",
+    { mesh: THREE.InstancedMesh; dimension: number }
   >();
+  const platforms: StopPlacement[] = [];
   const visible: FleetItem[] = [];
+  function makeBatch(source: THREE.Mesh, dimension: number, capacity = 256) {
+    const mesh = new THREE.InstancedMesh(
+      source.geometry,
+      source.material,
+      capacity,
+    );
+    mesh.frustumCulled = false;
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.count = 0;
+    scene.add(mesh);
+    return { mesh, dimension };
+  }
   let renderer: THREE.WebGLRenderer | undefined;
-  let drawn = false;
+  let drewBuses = false;
+  const lastPlatforms: StopPlacement[] = [];
   const layer: CustomLayerInterface = {
     id: "tj-bus-models",
     type: "custom",
@@ -40,7 +80,7 @@ export function attachFleetLayer(map: TransitMap) {
       renderer.autoClear = false;
     },
     render(gl, options) {
-      if (!renderer || !visible.length) return;
+      if (!renderer || (!visible.length && !platforms.length)) return;
       const center = MercatorCoordinate.fromLngLat(map.getCenter());
       const unit = center.meterInMercatorCoordinateUnits();
       anchor.set(
@@ -66,7 +106,87 @@ export function attachFleetLayer(map: TransitMap) {
         .multiply(anchor);
       camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
       const mpp = 1 / (512 * 2 ** map.getZoom() * unit);
+      const view = THREE.MathUtils.degToRad(map.getBearing());
+      const tilt = map.getPitch();
+      // In close-up all three models share a common local metre. Independent
+      // icon scaling would otherwise separate the sill, the queue and the gate.
+      const close = map.getZoom() >= 16;
+      const localScale = Math.max(1, mpp * 5.2);
+      docked.clear();
+      if (close && platforms.length) crowd ??= createPlatformCrowd(scene);
+      crowd?.begin();
       for (const { mesh } of batches.values()) mesh.count = 0;
+      for (const stop of platforms) {
+        const angle = THREE.MathUtils.degToRad(stop.bearing);
+        const inFront = tilt > 28 && stop.side * Math.sin(angle - view) > 0.25;
+        const waiting = visible.find(
+          ({ bus }) =>
+            bus.dwellRemainingSec > 0 &&
+            bus.motionStatus === "Berhenti di halte" &&
+            bus.corridorCode === stop.corridorCode &&
+            bus.direction === stop.direction &&
+            bus.lastStoppedIndex === stop.index,
+        )?.bus;
+        if (waiting) docked.set(waiting, stop);
+        const obscuresBus = inFront && waiting;
+        const roofKey = stop.brt ? "platformRoof" : "shelterRoof";
+        const type = close
+          ? stop.brt
+            ? "openPlatform"
+            : "openShelter"
+          : stop.brt
+            ? obscuresBus
+              ? "fadedPlatform"
+              : "platform"
+            : obscuresBus
+              ? "fadedShelter"
+              : "shelter";
+        let batch = batches.get(type);
+        if (!batch) {
+          const { mesh, halfWidth, cover } = createShelter(stop.brt, close);
+          if (cover) batches.set(roofKey, makeBatch(cover, halfWidth));
+          if (obscuresBus && !close) {
+            mesh.material.transparent = true;
+            mesh.material.opacity = 0.32;
+          }
+          batch = makeBatch(mesh, halfWidth);
+          batches.set(type, batch);
+        }
+        const { mesh, dimension: halfWidth } = batch;
+        const pos = MercatorCoordinate.fromLngLat(stop.coordinate);
+        const scale = close ? localScale : Math.max(1, mpp * 3.8);
+        // Leave room for the wider selected bus at icon zooms. The boarding
+        // edge stays beside the road as the camera rotates, even on return trips.
+        const gap = close
+          ? 1.55 * scale
+          : Math.max(1.55, mpp * (stop.brt ? 8.5 : 13));
+        const offset = stop.side * (halfWidth * scale + gap);
+        matrix.makeRotationY(-angle + (stop.side < 0 ? Math.PI : 0));
+        matrix.scale(size.setScalar(scale));
+        matrix.setPosition(
+          (pos.x - center.x) / unit + Math.cos(angle) * offset,
+          0.1,
+          (pos.y - center.y) / unit + Math.sin(angle) * offset,
+        );
+        mesh.setMatrixAt(mesh.count++, matrix);
+        if (close) {
+          const roof = batches.get(roofKey)!.mesh;
+          roof.setMatrixAt(roof.count++, matrix);
+          local.makeRotationY(-angle).scale(size.setScalar(scale));
+          local.setPosition(
+            (pos.x - center.x) / unit,
+            0.1,
+            (pos.y - center.y) / unit,
+          );
+          crowd?.add(
+            stop,
+            local,
+            waiting?.dwellRemainingSec ?? 0,
+            stop.brt ? HIGH_FLOOR : LOW_FLOOR,
+          );
+        }
+      }
+      crowd?.end();
       for (const { bus, service, selected } of visible) {
         const type =
           service === "Mikrotrans"
@@ -74,26 +194,29 @@ export function attachFleetLayer(map: TransitMap) {
             : service === "Non-BRT"
               ? "metrotrans"
               : "classic";
-        let batch = batches.get(type);
+        const stop = docked.get(bus);
+        const brt = service === "BRT Utama";
+        const floor = brt ? HIGH_FLOOR : LOW_FLOOR;
+        const centers = doorCenters(brt);
+        const key = type === "classic" && !brt ? "lowCoach" : type;
+        let batch = batches.get(key);
         if (!batch) {
           const cfg = getVehicleConfig(type);
-          const source = createBusModel(cfg, true).children[0] as THREE.Mesh;
-          const mesh = new THREE.InstancedMesh(
-            source.geometry,
-            source.material,
-            256,
-          );
-          mesh.frustumCulled = false;
-          mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-          mesh.count = 0;
-          scene.add(mesh);
-          batch = { mesh, length: halfLength(cfg) * 2 };
-          batches.set(type, batch);
+          const source = createBusModel(cfg, true, undefined, {
+            centers,
+            floor,
+          }).children[0] as THREE.Mesh;
+          batch = makeBatch(source, halfLength(cfg) * 2);
+          batches.set(key, batch);
         }
-        const { mesh, length } = batch;
+        const { mesh, dimension: length } = batch;
         const pos = MercatorCoordinate.fromLngLat(bus.coordinate);
-        const scale = Math.max(1, (mpp * (selected ? 61 : 37)) / length);
-        matrix.makeRotationY(-THREE.MathUtils.degToRad(bus.bearing));
+        const scale = close
+          ? localScale
+          : Math.max(1, (mpp * (selected ? 61 : 37)) / length);
+        matrix.makeRotationY(
+          -THREE.MathUtils.degToRad(stop?.bearing ?? bus.bearing),
+        );
         matrix.scale(
           size.set(scale, type === "mikrotrans" ? scale * 0.84 : scale, scale),
         );
@@ -103,6 +226,31 @@ export function attachFleetLayer(map: TransitMap) {
           (pos.y - center.y) / unit,
         );
         mesh.setMatrixAt(mesh.count++, matrix);
+        const leafKey = brt ? "highLeaf" : "lowLeaf";
+        let leaves = batches.get(leafKey);
+        if (!leaves) {
+          leaves = makeBatch(
+            createDoorLeaf(floor),
+            0,
+            256 * centers.length * 4,
+          );
+          batches.set(leafKey, leaves);
+        }
+        const stage = stop && boardingFrame(bus.dwellRemainingSec, stop);
+        for (const side of sides) {
+          const slide = stage && stop ? doorTravel(side, stop.side, stage) : 0;
+          for (const z of centers)
+            for (const half of sides) {
+              local
+                .makeTranslation(
+                  side * 1.31,
+                  0,
+                  z + half * DOOR_HALF_WIDTH * (0.5 + slide),
+                )
+                .premultiply(matrix);
+              leaves.mesh.setMatrixAt(leaves.mesh.count++, local);
+            }
+        }
       }
       for (const { mesh } of batches.values())
         mesh.instanceMatrix.needsUpdate = true;
@@ -118,6 +266,8 @@ export function attachFleetLayer(map: TransitMap) {
         (mesh.material as THREE.Material).dispose();
       }
       batches.clear();
+      crowd?.dispose();
+      crowd = undefined;
       renderer?.dispose();
       renderer = undefined;
     },
@@ -126,6 +276,17 @@ export function attachFleetLayer(map: TransitMap) {
   return {
     begin() {
       visible.length = 0;
+      platforms.length = 0;
+    },
+    addStop(stop: StopPlacement) {
+      if (platforms.length < 256 && renderer) platforms.push(stop);
+    },
+    // The overview deduplicates shared shelters. Use the actual platform of
+    // the arriving service, including its direction and boarding rules.
+    serveStop(stop: StopPlacement) {
+      const index = platforms.findIndex((s) => s.station === stop.station);
+      if (index >= 0) platforms[index] = stop;
+      else if (platforms.length < 256 && renderer) platforms.push(stop);
     },
     add(bus: SimulatedBus, service: ServiceType, selected: boolean) {
       if (visible.length >= 256 || !renderer) return false;
@@ -133,8 +294,15 @@ export function attachFleetLayer(map: TransitMap) {
       return true;
     },
     end() {
-      if (visible.length || drawn) map.triggerRepaint();
-      drawn = visible.length > 0;
+      const changed =
+        platforms.length !== lastPlatforms.length ||
+        platforms.some((stop, i) => stop !== lastPlatforms[i]);
+      if (changed) {
+        lastPlatforms.length = 0;
+        lastPlatforms.push(...platforms);
+      }
+      if (visible.length || drewBuses || changed) map.triggerRepaint();
+      drewBuses = visible.length > 0;
     },
   };
 }

@@ -23,6 +23,86 @@ const data = JSON.parse(
   readFileSync(new URL("../public/data/gtfs-corridors.json", import.meta.url)),
 );
 const corridor = (code) => data.find((c) => c.code === code);
+const {
+  prepareCorridor: prepare,
+  advanceSimulatedBus,
+  telemetryForBus: snapshot,
+  stopPlacements,
+} = await import("@/lib/busTelemetry");
+function movingBus(distanceMeters, direction = "outbound") {
+  return {
+    direction,
+    distanceMeters,
+    baseSpeedKmh: 32,
+    speedKmh: 32,
+    dwellRemainingSec: 0,
+    lastStoppedIndex: -1,
+    motionStatus: "Melaju stabil",
+  };
+}
+test("a bus brakes without jumping, waits 5 s at the correct platform and moves off", () => {
+  const prep = prepare(corridor("9"));
+  const stop = prep.inStopDistances[1];
+  const bus = movingBus(stop - 22, "inbound");
+  for (let n = 0; n < 150 && !bus.dwellRemainingSec; n++) {
+    const before = bus.distanceMeters;
+    advanceSimulatedBus(bus, prep, 0.1);
+    assert.ok(bus.distanceMeters - before <= 32 / 36 + 1e-6);
+  }
+  assert.equal(bus.distanceMeters, stop);
+  assert.equal(bus.speedKmh, 0);
+  assert.equal(bus.dwellRemainingSec, 5);
+  const info = snapshot(bus, prep, null, Date.now());
+  assert.equal(info.currentStopIndex, 1);
+  assert.equal(info.prevStopName, "Penjaringan");
+  assert.ok(info.nextStopEtaMinutes > 0);
+  for (let i = 0; i < 49; i++) advanceSimulatedBus(bus, prep, 0.1);
+  assert.equal(bus.distanceMeters, stop);
+  for (let i = 0; i < 3; i++) advanceSimulatedBus(bus, prep, 0.1);
+  assert.ok(bus.distanceMeters > stop);
+});
+test("terminal dwell precedes reversal, shared terminals do not double dwell", () => {
+  const prep = prepare(corridor("9"));
+  const bus = movingBus(prep.outLen - 0.01);
+  advanceSimulatedBus(bus, prep, 0.1);
+  assert.equal(bus.distanceMeters, prep.outLen);
+  assert.equal(bus.direction, "outbound");
+  assert.equal(
+    snapshot(bus, prep, null, Date.now()).currentStopIndex,
+    prep.corridor.stops.length - 1,
+  );
+  for (let i = 0; i < 52; i++) advanceSimulatedBus(bus, prep, 0.1);
+  assert.equal(bus.direction, "inbound");
+  assert.ok(bus.distanceMeters > 0 && bus.distanceMeters < 1);
+});
+test("all GTFS directions use matching boarding positions and stop even on a slow frame", () => {
+  for (const c of data) {
+    const prep = prepare(c);
+    for (const direction of ["outbound", "inbound"]) {
+      const out = direction === "outbound";
+      const distances = out ? prep.outStopDistances : prep.inStopDistances;
+      if (!distances.length) continue;
+      const platforms = stopPlacements(prep, direction);
+      assert.equal(platforms.length, distances.length);
+      for (const [i, distance] of distances.entries()) {
+        const bus = movingBus(Math.max(0, distance - 0.01), direction);
+        // The previous occurrence has been served even on a zero-length segment.
+        bus.lastStoppedIndex = i - 1;
+        advanceSimulatedBus(bus, prep, 0.1);
+        assert.equal(
+          bus.lastStoppedIndex,
+          i,
+          c.code + " " + direction + " " + i,
+        );
+        assert.equal(bus.distanceMeters, distance);
+        assert.equal(bus.speedKmh, 0);
+        assert.equal(snapshot(bus, prep, null, 0).currentStopIndex, i);
+        assert.equal(platforms[i].distanceMeters, distance);
+        assert.ok(Number.isFinite(platforms[i].bearing));
+      }
+    }
+  }
+});
 const id = (lines, name) =>
   buildTransitStopCatalog(lines).find((s) => s.name === name)?.id;
 for (const [code, from, to, back] of [

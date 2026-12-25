@@ -146,6 +146,7 @@ export interface SimulatedBus {
 }
 
 export interface BusTelemetrySnapshot {
+  dwellSeconds: number;
   id: string;
   busCode: string;
   corridorCode: string;

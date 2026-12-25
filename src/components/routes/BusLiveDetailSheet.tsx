@@ -50,6 +50,8 @@ export function BusLiveDetailSheet({
   const isDemoMode = isLiveThisBus && liveGpsOverride?.mode === "demo";
   const isRealGps = isLiveThisBus && liveGpsOverride?.mode === "real";
   const isStalledSim = Boolean(isLiveThisBus && liveGpsOverride?.isStalled);
+  const boarding = telemetry.dwellSeconds > 0;
+  const terminal = telemetry.currentStopIndex === telemetry.orderedStops.length - 1;
 
   useEffect(() => {
     if (!isRealGps) return;
@@ -79,6 +81,7 @@ export function BusLiveDetailSheet({
           mode: "real",
           isStalled: isStalledSim,
           userCoord,
+          speedKmh: pos.coords.speed == null ? undefined : Math.max(0, pos.coords.speed * 3.6),
           timestamp: pos.timestamp,
         });
       },
@@ -331,7 +334,7 @@ export function BusLiveDetailSheet({
         <div className="grid grid-cols-3 gap-2 items-center">
           <div className="text-left min-w-0">
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Sebelumnya
+              {boarding ? "Di halte" : "Sebelumnya"}
             </div>
             <div className="text-xs font-extrabold text-slate-900 truncate mt-0.5">
               {telemetry.prevStopName}
@@ -360,20 +363,20 @@ export function BusLiveDetailSheet({
               {telemetry.motionStatus}
             </div>
             <div className="font-mono text-[10px] text-slate-500">
-              {telemetry.remainingKm.toFixed(2)} km lagi
+              {boarding ? `${telemetry.dwellSeconds} dtk` : `${telemetry.remainingKm.toFixed(2)} km lagi`}
             </div>
           </div>
 
           <div className="text-right min-w-0">
             <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Berikutnya
+              {terminal ? "Tujuan" : "Berikutnya"}
             </div>
             <div className="text-xs font-extrabold text-slate-900 truncate mt-0.5">
               {telemetry.nextStopName}
             </div>
             <div className="font-mono text-[11px] text-[#0E3C8C] font-bold mt-0.5">
-              {telemetry.motionStatus === "Berhenti di halte"
-                ? "Sedang berhenti"
+              {terminal
+                ? "Sudah tiba"
                 : `${telemetry.nextStopEtaTime} (${telemetry.nextStopEtaMinutes} mnt)`}
             </div>
           </div>
@@ -503,7 +506,8 @@ export function BusLiveDetailSheet({
         <div className="relative pl-5 space-y-2.5">
           <div className="absolute left-[7px] top-2 bottom-2 w-0.5 bg-slate-200" />
           {telemetry.orderedStops.map((stop, idx) => {
-            const passed = idx <= telemetry.currentStopIndex;
+            const here = boarding && idx === telemetry.currentStopIndex;
+            const passed = !here && idx <= telemetry.currentStopIndex;
             const isNext = idx === telemetry.currentStopIndex + 1;
             const isAlarm = alarmStopId === stop.id;
             const { distanceMeters } = checkGeofenceAlarm(
@@ -525,6 +529,8 @@ export function BusLiveDetailSheet({
                 className={`relative w-full text-left flex items-center justify-between gap-2 py-1.5 px-2.5 rounded-xl transition ${
                   isAlarm
                     ? "bg-[#0E3C8C] text-white"
+                    : here
+                      ? "bg-emerald-50 text-emerald-800"
                     : isNext
                       ? "bg-[#EEF4FF] text-[#0E3C8C]"
                       : "hover:bg-slate-50 text-slate-700"
@@ -546,7 +552,7 @@ export function BusLiveDetailSheet({
                       isAlarm ? "text-blue-200" : "text-slate-400"
                     }`}
                   >
-                    {passed
+                    {here ? "Bus di halte ini" : passed
                       ? "Sudah dilewati"
                       : `${(distanceMeters / 1000).toFixed(2)} km`}
                   </div>

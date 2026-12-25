@@ -12,6 +12,19 @@ registerHooks({
   },
 });
 const { TJ_VEHICLES } = await import("../src/lib/weave3d/gameConfig.ts");
+const { createShelter } = await import("../src/lib/vehicles/tjShelter.ts");
+test("both shelter types are grounded and fit beside the bus lane", () => {
+  for (const brt of [true, false]) {
+    const { mesh, halfWidth } = createShelter(brt);
+    const bounds = new Box3().setFromObject(mesh, true);
+    assert.ok(Math.abs(bounds.min.y) < 0.001);
+    assert.ok(bounds.min.x >= -halfWidth - 0.05);
+    assert.ok(bounds.max.x <= halfWidth + 0.05);
+    assert.ok(mesh.geometry.getAttribute("color"));
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+  }
+});
 const { createBusModel, driveBus, disposeBus } = await import(
   "../src/lib/vehicles/tjBus.ts"
 );
