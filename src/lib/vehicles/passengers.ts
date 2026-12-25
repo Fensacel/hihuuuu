@@ -1,11 +1,14 @@
 import * as THREE from "three";
-import { Parts } from "./vehicleParts";
+import { Parts, updateInstances } from "./vehicleParts";
 import { boardingFrame, doorCenters } from "../boarding";
 import type { StopPlacement } from "../busTelemetry";
 
 const shirts = [0xff9527, 0x008e8b, 0xe24b57, 0x7351cf, 0x2481ea, 0xf9eac6];
 const skins = [0xc27b52, 0xf6b984, 0xa96345, 0xe59666];
 const hair = 0x231d2a;
+// The rear of the line must still be wearing the same outfit after departure.
+// Keep a separate colour per gate for the passenger walking towards the exit.
+const waitingOutfits = [0, 1, 3, 4];
 
 // Local -Z is forward. The moving limbs pivot at the hip and shoulder.
 function commuter(index: number) {
@@ -76,8 +79,18 @@ export function createPlatformCrowd(scene: THREE.Scene) {
   const size = new THREE.Vector3();
   const queues = new WeakMap<
     StopPlacement,
-    { first: number; complete: boolean }
+    { first: number; complete: boolean; hasExit?: boolean }
   >();
+  // Idle stops are packed before moving passengers. Reuse the unchanged
+  // prefix until a stop, its local transform, or its boarding state changes.
+  const cached: {
+    stop: StopPlacement;
+    origin: THREE.Matrix4;
+    counts: number[];
+  }[] = [];
+  let reused = 0,
+    idleCount = 0,
+    changed = false;
   function person(
     index: number,
     x: number,
@@ -110,6 +123,8 @@ export function createPlatformCrowd(scene: THREE.Scene) {
   }
   return {
     begin() {
+      reused = idleCount = 0;
+      changed = false;
       for (const mesh of meshes) mesh.count = 0;
     },
     add(
@@ -118,17 +133,32 @@ export function createPlatformCrowd(scene: THREE.Scene) {
       remaining: number,
       floor: number,
     ) {
+      const previous = cached[idleCount];
+      if (
+        !changed &&
+        remaining <= 0 &&
+        previous?.stop === stop &&
+        previous.origin.equals(origin)
+      ) {
+        reused = ++idleCount;
+        return;
+      }
+      if (!changed && reused) {
+        const counts = cached[reused - 1].counts;
+        for (let i = 0; i < meshes.length; i++) meshes[i].count = counts[i];
+      }
+      changed = true;
       base.copy(origin);
       const { side, brt } = stop;
       const deck = brt ? 1.04 : 0.21;
       const stage = boardingFrame(remaining, stop);
       let queue = queues.get(stop);
       if (!queue) {
-        queue = { first: stop.index % shirts.length, complete: false };
+        queue = { first: stop.index % waitingOutfits.length, complete: false };
         queues.set(stop, queue);
       }
       if (remaining <= 0 && queue.complete) {
-        queue.first = (queue.first + 1) % shirts.length;
+        queue.first = (queue.first + 1) % waitingOutfits.length;
         queue.complete = false;
       }
       if (stage.on >= 1) queue.complete = true;
@@ -136,7 +166,12 @@ export function createPlatformCrowd(scene: THREE.Scene) {
       const stepHeight = (x: number) =>
         floor + (deck - floor) * THREE.MathUtils.smoothstep(x, 1.22, 1.86);
       for (const [i, gate] of doorCenters(brt).entries()) {
-        const id = queue.first + i * 3;
+        const id = waitingOutfits[queue.first] + i * 3;
+        const second =
+          waitingOutfits[(queue.first + 1) % waitingOutfits.length] + i * 3;
+        const tail =
+          waitingOutfits[(queue.first + 2) % waitingOutfits.length] + i * 3;
+        const exit = 2 + i * 3;
         const { on, off } = stage;
         // One queue beside each opening leaves a clear way out. The next
         // commuter steps up as the first boards. Both paths stay inside the gate.
@@ -154,41 +189,63 @@ export function createPlatformCrowd(scene: THREE.Scene) {
             );
           }
           person(
-            id + 1,
+            second,
             side * (3.17 - 0.9 * on),
             deck,
             gate + 0.86,
             facing - 0.57 * side * on,
             on,
           );
+          // The tail advances from the waiting area, never from the exit.
+          if (on > 0)
+            person(
+              tail,
+              side * 3.17,
+              deck,
+              gate + 2.9 - 2.04 * on,
+              facing * on,
+              on,
+            );
         }
         if (off > 0) {
-          const x = 0.46 + 2.71 * off;
+          const x = 0.46 + 2.24 * off;
           const turn = THREE.MathUtils.smoothstep(off, 0.54, 1);
-          const z = -0.86 * turn + 1.72 * on;
-          const look =
-            -facing +
-            side * turn * 0.68 -
-            side *
-              ((Math.PI / 2 + 0.68) * THREE.MathUtils.smoothstep(on, 0, 0.25) +
-                (Math.PI / 2) * THREE.MathUtils.smoothstep(on, 0.78, 1));
-          person(id + 2, side * x, stepHeight(x), gate + z, look, off + on);
-        }
-        if (brt)
+          const z = -0.86 * turn - 1.86 * stage.exit;
+          const look = -facing * (1 - turn);
           person(
-            stop.index + i * 3 + 4,
-            side * 2.7,
-            deck,
-            gate - 1.98,
-            facing + side * 0.43,
+            exit,
+            side * x,
+            stepHeight(x),
+            gate + z,
+            look,
+            off + stage.exit,
           );
+          queue.hasExit = true;
+        } else if (queue.hasExit) {
+          person(exit, side * 2.7, deck, gate - 2.72, 0);
+        }
       }
-      if (!brt)
-        person(stop.index + 3, side * 2.38, deck, -2.56, facing + side * 0.22);
+      if (remaining <= 0) {
+        const entry = previous ?? {
+          stop,
+          origin: new THREE.Matrix4(),
+          counts: [],
+        };
+        entry.stop = stop;
+        entry.origin.copy(origin);
+        for (let i = 0; i < meshes.length; i++)
+          entry.counts[i] = meshes[i].count;
+        cached[idleCount++] = entry;
+      }
     },
     end() {
-      for (const mesh of meshes)
-        if (mesh.count) mesh.instanceMatrix.needsUpdate = true;
+      cached.length = idleCount;
+      const prefix = cached[reused - 1]?.counts;
+      for (let i = 0; i < meshes.length; i++) {
+        const first = prefix?.[i] ?? 0;
+        if (!changed) meshes[i].count = first;
+        updateInstances(meshes[i], first);
+      }
     },
     dispose() {
       for (const mesh of meshes) {

@@ -22,7 +22,11 @@ export function boardingFrame(
   return {
     open: active ? smooth(Math.min(elapsed, remaining), 0.05, 0.55) : 0,
     off: active && stop.dropoff ? smooth(elapsed, 0.6, 2.36) : 0,
-    on: active && stop.pickup ? smooth(elapsed, 2.4, 4.36) : 0,
+    on:
+      active && stop.pickup
+        ? smooth(elapsed, stop.dropoff ? 2.4 : 0.6, 4.36)
+        : 0,
+    exit: active && stop.dropoff ? smooth(elapsed, 2.36, 4.36) : 0,
   };
 }
 

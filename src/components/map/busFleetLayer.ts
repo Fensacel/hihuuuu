@@ -12,6 +12,7 @@ import {
 } from "@/lib/vehicles/tjBus";
 import { createShelter } from "@/lib/vehicles/tjShelter";
 import { createPlatformCrowd } from "@/lib/vehicles/passengers";
+import { updateInstances } from "@/lib/vehicles/vehicleParts";
 import { boardingFrame, doorCenters, doorTravel } from "@/lib/boarding";
 import type { StopPlacement } from "@/lib/busTelemetry";
 import { getVehicleConfig, type VehicleId } from "@/lib/weave3d/gameConfig";
@@ -35,6 +36,14 @@ export function attachFleetLayer(map: TransitMap) {
   const size = new THREE.Vector3();
   const local = new THREE.Matrix4();
   const docked = new Map<SimulatedBus, StopPlacement>();
+  const arrivals = new Map<StopPlacement, SimulatedBus>();
+  const serving = new Map<string, SimulatedBus>();
+  const waitingOrigins = new WeakMap<StopPlacement, THREE.Matrix4>();
+  let origin: MercatorCoordinate | undefined;
+  let layoutChanged = true;
+  let previousZoom = -1;
+  let hadArrivals = false;
+  const stationMeshes = new Set<THREE.InstancedMesh>();
   let crowd: ReturnType<typeof createPlatformCrowd> | undefined;
   const batches = new Map<
     | VehicleId
@@ -81,7 +90,18 @@ export function attachFleetLayer(map: TransitMap) {
     },
     render(gl, options) {
       if (!renderer || (!visible.length && !platforms.length)) return;
-      const center = MercatorCoordinate.fromLngLat(map.getCenter());
+      const current = MercatorCoordinate.fromLngLat(map.getCenter());
+      // Keep stationary geometry in a stable local frame during camera follow.
+      // Rebase after a kilometre to retain precision on long journeys.
+      if (
+        !origin ||
+        Math.hypot(current.x - origin.x, current.y - origin.y) >
+          1000 * current.meterInMercatorCoordinateUnits()
+      ) {
+        origin = current;
+        layoutChanged = true;
+      }
+      const center = origin;
       const unit = center.meterInMercatorCoordinateUnits();
       anchor.set(
         unit,
@@ -113,21 +133,51 @@ export function attachFleetLayer(map: TransitMap) {
       const close = map.getZoom() >= 16;
       const localScale = Math.max(1, mpp * 5.2);
       docked.clear();
+      arrivals.clear();
+      serving.clear();
+      for (const { bus, selected } of visible) {
+        if (
+          bus.motionStatus !== "Berhenti di halte" ||
+          bus.dwellRemainingSec <= 0
+        )
+          continue;
+        const key =
+          bus.corridorCode + "/" + bus.direction + "/" + bus.lastStoppedIndex;
+        if (selected || !serving.has(key)) serving.set(key, bus);
+      }
+      const rebuild =
+        layoutChanged ||
+        previousZoom !== map.getZoom() ||
+        (!close && (hadArrivals || serving.size > 0));
+      previousZoom = map.getZoom();
+      hadArrivals = serving.size > 0;
+      layoutChanged = false;
       if (close && platforms.length) crowd ??= createPlatformCrowd(scene);
       crowd?.begin();
-      for (const { mesh } of batches.values()) mesh.count = 0;
+      for (const { mesh } of batches.values())
+        if (rebuild || !stationMeshes.has(mesh)) mesh.count = 0;
       for (const stop of platforms) {
+        const waiting = serving.size
+          ? serving.get(
+              stop.corridorCode + "/" + stop.direction + "/" + stop.index,
+            )
+          : undefined;
+        if (waiting) {
+          docked.set(waiting, stop);
+          arrivals.set(stop, waiting);
+        }
+        if (!rebuild) {
+          if (close && !waiting)
+            crowd?.add(
+              stop,
+              waitingOrigins.get(stop)!,
+              0,
+              stop.brt ? HIGH_FLOOR : LOW_FLOOR,
+            );
+          continue;
+        }
         const angle = THREE.MathUtils.degToRad(stop.bearing);
         const inFront = tilt > 28 && stop.side * Math.sin(angle - view) > 0.25;
-        const waiting = visible.find(
-          ({ bus }) =>
-            bus.dwellRemainingSec > 0 &&
-            bus.motionStatus === "Berhenti di halte" &&
-            bus.corridorCode === stop.corridorCode &&
-            bus.direction === stop.direction &&
-            bus.lastStoppedIndex === stop.index,
-        )?.bus;
-        if (waiting) docked.set(waiting, stop);
         const obscuresBus = inFront && waiting;
         const roofKey = stop.brt ? "platformRoof" : "shelterRoof";
         const type = close
@@ -144,12 +194,17 @@ export function attachFleetLayer(map: TransitMap) {
         let batch = batches.get(type);
         if (!batch) {
           const { mesh, halfWidth, cover } = createShelter(stop.brt, close);
-          if (cover) batches.set(roofKey, makeBatch(cover, halfWidth));
+          if (cover) {
+            const roof = makeBatch(cover, halfWidth);
+            stationMeshes.add(roof.mesh);
+            batches.set(roofKey, roof);
+          }
           if (obscuresBus && !close) {
             mesh.material.transparent = true;
             mesh.material.opacity = 0.32;
           }
           batch = makeBatch(mesh, halfWidth);
+          stationMeshes.add(batch.mesh);
           batches.set(type, batch);
         }
         const { mesh, dimension: halfWidth } = batch;
@@ -178,14 +233,22 @@ export function attachFleetLayer(map: TransitMap) {
             0.1,
             (pos.y - center.y) / unit,
           );
+          const pose = waitingOrigins.get(stop) ?? new THREE.Matrix4();
+          pose.copy(local);
+          waitingOrigins.set(stop, pose);
+          if (!waiting)
+            crowd?.add(stop, pose, 0, stop.brt ? HIGH_FLOOR : LOW_FLOOR);
+        }
+      }
+      if (close)
+        for (const [stop, bus] of arrivals) {
           crowd?.add(
             stop,
-            local,
-            waiting?.dwellRemainingSec ?? 0,
+            waitingOrigins.get(stop)!,
+            bus.dwellRemainingSec,
             stop.brt ? HIGH_FLOOR : LOW_FLOOR,
           );
         }
-      }
       crowd?.end();
       for (const { bus, service, selected } of visible) {
         const type =
@@ -253,7 +316,7 @@ export function attachFleetLayer(map: TransitMap) {
         }
       }
       for (const { mesh } of batches.values())
-        mesh.instanceMatrix.needsUpdate = true;
+        if (rebuild || !stationMeshes.has(mesh)) updateInstances(mesh);
       renderer.resetState();
       renderer.setViewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
       renderer.render(scene, camera);
@@ -266,6 +329,7 @@ export function attachFleetLayer(map: TransitMap) {
         (mesh.material as THREE.Material).dispose();
       }
       batches.clear();
+      stationMeshes.clear();
       crowd?.dispose();
       crowd = undefined;
       renderer?.dispose();
@@ -298,6 +362,7 @@ export function attachFleetLayer(map: TransitMap) {
         platforms.length !== lastPlatforms.length ||
         platforms.some((stop, i) => stop !== lastPlatforms[i]);
       if (changed) {
+        layoutChanged = true;
         lastPlatforms.length = 0;
         lastPlatforms.push(...platforms);
       }

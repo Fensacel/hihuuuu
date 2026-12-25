@@ -704,10 +704,21 @@ export function SpatialMap3D({
       let lastFix: LiveGpsOverride | null = null;
       let snapped: ReturnType<typeof snapCoordinateToRoute> | null = null;
       const tick = (now: number) => {
+        const zoom = map.getZoom();
+        const activeCode = selectedCorridorRef.current;
+        const selBusId = selectedBusIdRef.current;
+        const allFleet = showAllFleetRef.current;
+        const shouldShowBuses =
+          zoom >= BUS_VISIBLE_MIN_ZOOM &&
+          (Boolean(activeCode) || allFleet || Boolean(selBusId));
+        // Keep the simulation advancing when zoomed out, without doing
+        // invisible fleet and DOM work at the screen's full refresh rate.
+        if (!shouldShowBuses && !busMarkersRef.current.size && now - lastTime < 80) {
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
         const dt = Math.min((now - lastTime) / 1000, 0.1);
         lastTime = now;
-
-        const zoom = map.getZoom();
         const mapBearing = map.getBearing();
         const bounds = map.getBounds();
         const sw = bounds.getSouthWest();
@@ -719,13 +730,7 @@ export function SpatialMap3D({
         const minLat = sw.lat - padLat;
         const maxLat = ne.lat + padLat;
 
-        const activeCode = selectedCorridorRef.current;
-        const selBusId = selectedBusIdRef.current;
-        const allFleet = showAllFleetRef.current;
         const gpsOverride = liveGpsOverrideRef.current;
-        const shouldShowBuses =
-          zoom >= BUS_VISIBLE_MIN_ZOOM &&
-          (Boolean(activeCode) || allFleet || Boolean(selBusId));
 
         const tilted = map.getPitch() > 10;
         const useModels = shouldShowBuses && zoom >= 14.5 && tilted;
@@ -767,6 +772,7 @@ export function SpatialMap3D({
           if (!prep) continue;
 
           const isOut = bus.direction === "outbound";
+          const previousDistance = bus.distanceMeters;
           const coords = isOut ? prep.outbound : prep.inbound;
           const cum = isOut ? prep.outCum : prep.inCum;
 
@@ -807,11 +813,13 @@ export function SpatialMap3D({
             bus.motionStatus = "Melaju stabil";
           } else if (!hasCrewHold) {
             let limit = bus.isStalled ? 2.5 : bus.baseSpeedKmh;
-            for (const other of fleetsByCode.current.get(bus.corridorCode) ?? []) {
-              if (other === bus || other.direction !== bus.direction) continue;
-              const gap = other.distanceMeters - bus.distanceMeters;
-              if (gap > 0 && gap < MIN_HEADWAY_METERS) {
-                limit = Math.min(limit, other.speedKmh * 0.5, 8);
+            if (bus.dwellRemainingSec <= dt + 1e-8) {
+              for (const other of fleetsByCode.current.get(bus.corridorCode) ?? []) {
+                if (other === bus || other.direction !== bus.direction) continue;
+                const gap = other.distanceMeters - bus.distanceMeters;
+                if (gap > 0 && gap < MIN_HEADWAY_METERS) {
+                  limit = Math.min(limit, other.speedKmh * 0.5, 8);
+                }
               }
             }
             advanceSimulatedBus(bus, prep, dt, limit);
@@ -830,22 +838,20 @@ export function SpatialMap3D({
           );
 
           const nextIsOut = bus.direction === "outbound";
-          const nextCoords = nextIsOut ? prep.outbound : prep.inbound;
-          const nextCum = nextIsOut ? prep.outCum : prep.inCum;
-          const sampled = samplePolylineAtDistance(
-            nextCoords,
-            nextCum,
-            bus.distanceMeters,
-            18,
-            prep.laneOffsetMeters,
-          );
-
-          bus.coordinate = sampled.coordinate;
-          bus.bearing = interpolateAngle(
-            bus.bearing,
-            sampled.bearing,
-            Math.min(1, dt * 8),
-          );
+          const moved = previousDistance !== bus.distanceMeters || isOut !== nextIsOut;
+          if (moved) {
+            const sampled = samplePolylineAtDistance(
+              nextIsOut ? prep.outbound : prep.inbound,
+              nextIsOut ? prep.outCum : prep.inCum,
+              bus.distanceMeters,
+              18,
+              prep.laneOffsetMeters,
+            );
+            bus.coordinate = sampled.coordinate;
+            bus.bearing = bus.dwellRemainingSec > 0 || nextIsOut !== isOut
+              ? sampled.bearing
+              : interpolateAngle(bus.bearing, sampled.bearing, Math.min(1, dt * 8));
+          }
 
           // Route-triggered activation + Zoom LOD + Viewport Culling
           const activeServiceFilter = serviceFilterRef.current;
@@ -903,15 +909,17 @@ export function SpatialMap3D({
             }
 
             const entry = busMarkersRef.current.get(bus.id)!;
-            entry.marker.setLngLat(bus.coordinate);
+            if (existing && moved) entry.marker.setLngLat(bus.coordinate);
             const platform = bus.motionStatus === "Berhenti di halte"
               ? stopPlacements(prep, bus.direction)[bus.lastStoppedIndex]
               : undefined;
             if (platform && useModels && allFleet && !activeCode) {
               fleetLayer?.serveStop(platform);
             }
-            const visualAngle = bus.bearing - mapBearing;
-            entry.body.style.transform = `rotate(${visualAngle.toFixed(1)}deg)`;
+            if (!existing || moved) {
+              const visualAngle = bus.bearing - mapBearing;
+              entry.body.style.transform = `rotate(${visualAngle.toFixed(1)}deg)`;
+            }
 
             // Reflect Official Crew Broadcast tag on marker badge (e.g., "1 · CAS EV", "1 · BBM", "1 · BREAK", "1 · TROUBLE")
             if (hasCrewHold && crewInfo) {
@@ -969,7 +977,8 @@ export function SpatialMap3D({
           if (selBus) {
             const snapshot = buildTelemetrySnapshot(selBus);
             onTelemetryUpdateRef.current(snapshot);
-            if (autoFollowRef.current && now >= flyToUntilRef.current) {
+            if (autoFollowRef.current && now >= flyToUntilRef.current &&
+              map.getCenter().distanceTo(maplibregl.LngLat.convert(selBus.coordinate)) > 0.1) {
               map.easeTo({
                 center: selBus.coordinate,
                 duration: 450,

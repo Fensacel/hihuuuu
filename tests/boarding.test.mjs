@@ -22,6 +22,81 @@ const { createPlatformCrowd } = await import(
 const { createBusModel } = await import("../src/lib/vehicles/tjBus.ts");
 const { getVehicleConfig } = await import("../src/lib/weave3d/gameConfig.ts");
 
+test("idle passengers reuse matrices and update only the changed tail", () => {
+  const scene = new Scene(),
+    crowd = createPlatformCrowd(scene);
+  const idle = { ...stop, index: 1, brt: true, side: 1 };
+  const active = { ...idle, index: 2 };
+  function frame(remaining, x = 0) {
+    crowd.begin();
+    crowd.add(idle, new Matrix4().makeTranslation(x, 0, 0), 0, 1.04);
+    crowd.add(active, new Matrix4(), remaining, 1.04);
+    crowd.end();
+    return scene.children.map((m) => m.instanceMatrix.version);
+  }
+  const initial = frame(0);
+  assert.deepEqual(frame(0), initial);
+  const idleCounts = scene.children.map((m) => m.count);
+  assert.notDeepEqual(frame(2.5), initial);
+  let changed = 0;
+  for (const m of scene.children)
+    for (const r of m.instanceMatrix.updateRanges) {
+      changed += r.count;
+      assert.ok(
+        r.start > 0 || m === scene.children[2] || m === scene.children[5],
+      );
+      assert.ok(r.start + r.count <= m.count * 16);
+    }
+  assert.ok(changed > 0);
+  assert.notDeepEqual(frame(0, 5), initial);
+  assert.equal(scene.children.at(-1).count, idleCounts.at(-1) + 4);
+  const shifted = frame(0, 5);
+  assert.deepEqual(frame(0, 5), shifted);
+  crowd.dispose();
+});
+test("a full viewport fits all instance buffers across repeated arrivals", () => {
+  const scene = new Scene(),
+    crowd = createPlatformCrowd(scene);
+  const stops = Array.from({ length: 256 }, () => ({
+    ...stop,
+    index: 1,
+    brt: true,
+    side: 1,
+  }));
+  const matrix = new Matrix4();
+  for (let trip = 0; trip < 5; trip++)
+    for (const remaining of [3, 1.5, 0.1, 0]) {
+      crowd.begin();
+      for (const platform of stops)
+        crowd.add(platform, matrix, remaining, 1.04);
+      crowd.end();
+      for (const mesh of scene.children)
+        assert.ok(mesh.count <= mesh.instanceMatrix.count);
+      if (remaining === 1.5) assert.equal(scene.children.at(-1).count, 4096);
+    }
+  crowd.dispose();
+});
+test("alighting passengers walk away from the boarding queue", () => {
+  const scene = new Scene(),
+    crowd = createPlatformCrowd(scene);
+  const platform = { ...stop, index: 0, brt: false, side: -1 };
+  for (const remaining of [2.5, 1.5, 0.5]) {
+    crowd.begin();
+    crowd.add(platform, new Matrix4(), remaining, 0.49);
+    crowd.end();
+    const exiting = scene.children[2];
+    assert.equal(exiting.count, 1);
+    const m = new Matrix4();
+    exiting.getMatrixAt(0, m);
+    assert.ok(m.elements[14] < -0.6);
+  }
+  crowd.dispose();
+});
+test("pickup-only stops begin boarding as soon as the doors are open", () => {
+  assert.ok(boardingFrame(4, { pickup: true, dropoff: false }).on > 0);
+  assert.equal(boardingFrame(4, stop).on, 0);
+});
+
 test("passengers have a clear passage into each map vehicle on both sides", () => {
   for (const id of ["classic", "metrotrans", "mikrotrans"]) {
     const brt = id === "classic",

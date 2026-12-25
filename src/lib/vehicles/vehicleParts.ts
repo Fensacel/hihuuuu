@@ -1,6 +1,16 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+
+// Three uploads the entire allocated buffer unless an explicit range is set.
+export function updateInstances(mesh: THREE.InstancedMesh, first = 0) {
+  const attribute = mesh.instanceMatrix;
+  attribute.clearUpdateRanges();
+  if (mesh.count <= first) return;
+  attribute.addUpdateRange(first * 16, (mesh.count - first) * 16);
+  attribute.needsUpdate = true;
+}
+
 export class Parts {
   pieces: THREE.BufferGeometry[] = [];
   add(
