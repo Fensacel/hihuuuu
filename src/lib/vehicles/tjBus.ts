@@ -115,7 +115,7 @@ function boardingShell(
   parts: Parts,
   cfg: VehicleConfig,
   half: number,
-  doors: { centers: readonly number[]; floor: number },
+  doors: { centers: readonly number[]; floor: number; openRoof?: boolean },
 ) {
   const box = parts.box.bind(parts);
   const { centers, floor } = doors;
@@ -130,7 +130,9 @@ function boardingShell(
     2 * half - 0.02,
   );
   box(ink, 0, floor - 0.04, 0, 2.51, 0.08, 2 * half - 0.02);
-  box(ink, 0, floor + height / 2, 0, 0.14, height, half * 2 - 0.02);
+  if (!doors.openRoof)
+    box(ink, 0, floor + height / 2, 0, 0.14, height, half * 2 - 0.02);
+  else box(0xaebdcb, 0, floor, 0, 2.4, 0.03, half * 2 - 0.1);
   let start = -half;
   for (const door of [...centers, half + DOOR_HALF_WIDTH]) {
     const end = door - DOOR_HALF_WIDTH;
@@ -138,11 +140,15 @@ function boardingShell(
     const z = (start + end) / 2;
     box(cfg.bodyBottom, 0, (floor + 1.51) / 2, z, 2.48, 1.51 - floor, length);
     box(cfg.bodyTop, 0, 1.29, z, 2.49, 0.48, length);
-    box(ink, 0, 2.16, z, 2.48, 1.34, length);
+    if (!doors.openRoof) box(ink, 0, 2.16, z, 2.48, 1.34, length);
     const panes = Math.max(1, Math.round(length / 1.36));
     const pitch = length / panes;
     for (const side of sides) {
       for (let i = 0; i < panes; i++) {
+        if (doors.openRoof) {
+          box(ink, side * 1.22, 2.16, start + pitch * i, 0.08, 1.34, 0.065);
+          continue;
+        }
         box(
           glass,
           side * 1.24,
@@ -202,7 +208,7 @@ export function createBusModel(
   cfg: VehicleConfig,
   mapMode = false,
   headsign?: string,
-  mapDoors?: { centers: readonly number[]; floor: number },
+  mapDoors?: { centers: readonly number[]; floor: number; openRoof?: boolean },
 ) {
   const root = new THREE.Group();
   root.name = "TJ-" + cfg.id;
@@ -232,6 +238,13 @@ export function createBusModel(
       body(base, 0, 0.95, z, 2.48, 1.13, length - 0.02, 0.14);
       body(cfg.bodyTop, 0, 1.29, z, 2.49, 0.48, length - 0.015, 0.09);
       body(ink, 0, 2.13, z, 2.48, 1.46, length, 0.13);
+    }
+    if (mapDoors?.openRoof) {
+      for (const s of sides) {
+        body(trim, s * 1.21, 2.82, z, 0.1, 0.12, length);
+        body(cfg.bodyTop, 0, 2.82, s * (half - 0.06), 2.42, 0.12, 0.12);
+      }
+      continue;
     }
     body(cfg.bodyTop, 0, 2.94, z, 2.47, 0.26, length - 0.025, 0.12);
     body(trim, 0, 2.82, z, 2.48, 0.067, length - 0.14);

@@ -1,7 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { addDirectionArrows, addStopNames, tintBaseMap } from "./transitStyle";
+import {
+  addDirectionArrows,
+  addStopNames,
+  tintBaseMap,
+  lightBaseMap,
+} from "./transitStyle";
+import { MapRain } from "./MapRain";
 import * as maplibregl from "maplibre-gl";
 import { ChevronLeft, Crosshair, Layers, X } from "lucide-react";
 import type {
@@ -15,9 +21,25 @@ import type {
   TjCorridor,
   TransitItinerary,
 } from "@/types/tj";
-import { advanceSimulatedBus, prepareCorridor, stopPlacements, telemetryForBus, type StopPlacement } from "@/lib/busTelemetry";
+import {
+  advanceSimulatedBus,
+  prepareCorridor,
+  stopPlacements,
+  telemetryForBus,
+  type StopPlacement,
+} from "@/lib/busTelemetry";
 import { selectTrip } from "@/lib/transitGraph";
 import { boardingFrame } from "@/lib/boarding";
+import {
+  AdaptiveGraphics,
+  followingLimit,
+  initialDistance,
+  pixelRatio,
+  daylight,
+  jakartaHour,
+  type Graphics,
+  type MapOptions,
+} from "@/lib/mapSimulation";
 import { FLEET_CODES_BY_CORRIDOR } from "@/data/mockTjData";
 import { OPERATIONAL_STATUS_META } from "@/lib/crewStatusStore";
 import { isThreadDanger } from "@/lib/hypeEngine";
@@ -35,10 +57,24 @@ const INITIAL_PITCH = 52;
 const INITIAL_BEARING = -15;
 const BUS_VISIBLE_MIN_ZOOM = 13.8;
 const OVERVIEW_STOP_ZOOM = 15.5;
-const MIN_HEADWAY_METERS = 500;
 
-function matchesOverview(c: TjCorridor, filter: SpatialMap3DProps["serviceFilter"]) {
-  if (filter === "Semua") return c.serviceType === "BRT Utama" || c.serviceType === "Transjabodetabek";
+function trackingOffset(
+  map: maplibregl.Map,
+  snap: SnapState,
+): [number, number] {
+  const { clientWidth: w, clientHeight: h } = map.getCanvas();
+  if (w >= 768) return [198, 0];
+  return [-29, Math.round(51 - h * (snap === "peek" ? 0.1 : 0.27))];
+}
+
+function matchesOverview(
+  c: TjCorridor,
+  filter: SpatialMap3DProps["serviceFilter"],
+) {
+  if (filter === "Semua")
+    return (
+      c.serviceType === "BRT Utama" || c.serviceType === "Transjabodetabek"
+    );
   if (filter === "AMARI 24J") return c.operatingHours.includes("AMARI");
   return c.serviceType === filter;
 }
@@ -226,6 +262,35 @@ export function SpatialMap3D({
   const flyToUntilRef = useRef(0);
 
   const [show3DBuildings, setShow3DBuildings] = useState(true);
+  const [graphics, setGraphics] = useState<Graphics>("seimbang");
+  const [options, setOptions] = useState<MapOptions>({
+    light: "auto",
+    rain: false,
+    cinema: true,
+  });
+  const [hour, setHour] = useState(12);
+  const phase = options.light === "auto" ? daylight(hour) : options.light;
+  const conditions = useRef({
+    hour,
+    phase,
+    options,
+    show3DBuildings,
+    snapState,
+  });
+  const originalLayers = useRef<maplibregl.LayerSpecification[]>([]);
+  useEffect(() => {
+    const sync = () => setHour(jakartaHour(Date.now()));
+    sync();
+    const timer = window.setInterval(sync, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    conditions.current = { hour, phase, options, show3DBuildings, snapState };
+  }, [hour, phase, options, show3DBuildings, snapState]);
+  useEffect(() => {
+    if (mapLoaded && mapRef.current)
+      lightBaseMap(mapRef.current, originalLayers.current, phase, options.rain);
+  }, [mapLoaded, phase, options.rain]);
   const [showAllFleet, setShowAllFleet] = useState(false);
   const [currentZoom, setCurrentZoom] = useState(INITIAL_ZOOM);
   const [autoFollow, setAutoFollow] = useState(true);
@@ -339,12 +404,7 @@ export function SpatialMap3D({
       const dirIdx = isOutbound ? idx : idx - half;
       const dirCount = isOutbound ? half : fleetCodes.length - half;
       const totalLen = isOutbound ? prep.outLen : prep.inLen;
-      const spacing = Math.max(
-        MIN_HEADWAY_METERS + 120,
-        totalLen / Math.max(1, dirCount),
-      );
-      const startDist =
-        (dirIdx * spacing) % Math.max(100, totalLen - 100);
+      const startDist = initialDistance(dirIdx, dirCount, totalLen);
       const coords = isOutbound ? prep.outbound : prep.inbound;
       const cum = isOutbound ? prep.outCum : prep.inCum;
       const sampled = samplePolylineAtDistance(
@@ -415,9 +475,15 @@ export function SpatialMap3D({
     if (!containerRef.current) return;
 
     maplibregl.setWorkerUrl("/maplibre-gl-worker.mjs");
+    const quality = new AdaptiveGraphics(
+      navigator.hardwareConcurrency || 4,
+      (navigator as Navigator & { deviceMemory?: number }).deviceMemory,
+    );
+    setGraphics(quality.level);
 
     const map = new maplibregl.Map({
       container: containerRef.current,
+      pixelRatio: pixelRatio(quality.level, window.devicePixelRatio),
       style: "https://tiles.openfreemap.org/styles/positron",
       center: INITIAL_CENTER,
       zoom: INITIAL_ZOOM,
@@ -428,13 +494,28 @@ export function SpatialMap3D({
 
     mapRef.current = map;
 
-    let fleetLayer: ReturnType<typeof import("./busFleetLayer").attachFleetLayer> | undefined;
+    let fleetLayer:
+      | ReturnType<typeof import("./busFleetLayer").attachFleetLayer>
+      | undefined;
     let requestedModels = false;
     let showingPlatforms = false;
     let disposed = false;
     let rafId = 0;
     let lastTime = performance.now();
+    let lastFrame = lastTime;
     let lastTelemetrySync = 0;
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let shot:
+      | { id: string; zoom: number; pitch: number; bearing: number }
+      | undefined;
+    const cancelShot = () => {
+      shot = undefined;
+      autoFollowRef.current = false;
+      setAutoFollow(false);
+    };
+    map.on("movestart", (event) => {
+      if (event.originalEvent && shot) cancelShot();
+    });
 
     const updateBusRotationsForMapBearing = () => {
       const mapBearing = map.getBearing();
@@ -466,6 +547,7 @@ export function SpatialMap3D({
 
       try {
         const styleLayers = map.getStyle().layers ?? [];
+        originalLayers.current = styleLayers;
         tintBaseMap(map, styleLayers);
 
         const sources = map.getStyle().sources ?? {};
@@ -485,7 +567,15 @@ export function SpatialMap3D({
               type: "fill-extrusion",
               minzoom: 13.5,
               paint: {
-                "fill-extrusion-color": ["interpolate", ["linear"], ["zoom"], 13.5, "#e0e8f1", 17, "#fbfaf7"],
+                "fill-extrusion-color": [
+                  "interpolate",
+                  ["linear"],
+                  ["zoom"],
+                  13.5,
+                  "#e0e8f1",
+                  17,
+                  "#fbfaf7",
+                ],
                 "fill-extrusion-height": [
                   "coalesce",
                   ["get", "render_height"],
@@ -497,7 +587,15 @@ export function SpatialMap3D({
                   ["get", "render_min_height"],
                   0,
                 ],
-                "fill-extrusion-opacity": ["interpolate", ["linear"], ["zoom"], 13.5, 0, 15.5, 0.78],
+                "fill-extrusion-opacity": [
+                  "interpolate",
+                  ["linear"],
+                  ["zoom"],
+                  13.5,
+                  0,
+                  15.5,
+                  0.78,
+                ],
               },
             },
             labelLayer?.id,
@@ -579,7 +677,15 @@ export function SpatialMap3D({
           layout: { "line-join": "round", "line-cap": "round" },
           paint: {
             "line-color": ["coalesce", ["get", "color"], "#09090B"],
-            "line-width": ["interpolate", ["linear"], ["zoom"], 11, 3.5, 16, 7.5],
+            "line-width": [
+              "interpolate",
+              ["linear"],
+              ["zoom"],
+              11,
+              3.5,
+              16,
+              7.5,
+            ],
             "line-opacity": 1,
           },
         });
@@ -704,6 +810,8 @@ export function SpatialMap3D({
       let lastFix: LiveGpsOverride | null = null;
       let snapped: ReturnType<typeof snapCoordinateToRoute> | null = null;
       const tick = (now: number) => {
+        const interval = now - lastFrame;
+        lastFrame = now;
         const zoom = map.getZoom();
         const activeCode = selectedCorridorRef.current;
         const selBusId = selectedBusIdRef.current;
@@ -711,9 +819,23 @@ export function SpatialMap3D({
         const shouldShowBuses =
           zoom >= BUS_VISIBLE_MIN_ZOOM &&
           (Boolean(activeCode) || allFleet || Boolean(selBusId));
+        const previousQuality = quality.level;
+        if (shouldShowBuses || map.isMoving()) quality.sample(interval);
+        if (previousQuality !== quality.level) {
+          map.setPixelRatio(pixelRatio(quality.level, window.devicePixelRatio));
+          setGraphics(quality.level);
+        }
         // Keep the simulation advancing when zoomed out, without doing
         // invisible fleet and DOM work at the screen's full refresh rate.
-        if (!shouldShowBuses && !busMarkersRef.current.size && now - lastTime < 80) {
+        const minimumInterval =
+          !shouldShowBuses && !busMarkersRef.current.size
+            ? 80
+            : quality.level === "hemat"
+              ? 32
+              : quality.level === "seimbang"
+                ? 21
+                : 0;
+        if (now - lastTime < minimumInterval) {
           rafId = requestAnimationFrame(tick);
           return;
         }
@@ -734,37 +856,68 @@ export function SpatialMap3D({
 
         const tilted = map.getPitch() > 10;
         const useModels = shouldShowBuses && zoom >= 14.5 && tilted;
-        const browseStops = !activeCode && tilted && zoom >= OVERVIEW_STOP_ZOOM && nearbyStopsRef.current.length > 0;
+        const browseStops =
+          !activeCode &&
+          tilted &&
+          zoom >= OVERVIEW_STOP_ZOOM &&
+          nearbyStopsRef.current.length > 0;
         if ((useModels || browseStops) && !requestedModels) {
           requestedModels = true;
-          import("./busFleetLayer").then(({ attachFleetLayer }) => {
-            if (!disposed) fleetLayer = attachFleetLayer(map);
-          }).catch(() => {
-            // Keep the clickable 2D marker when the optional renderer is unavailable.
-          });
+          import("./busFleetLayer")
+            .then(({ attachFleetLayer }) => {
+              if (!disposed) fleetLayer = attachFleetLayer(map);
+            })
+            .catch(() => {
+              // Keep the clickable 2D marker when the optional renderer is unavailable.
+            });
         }
         fleetLayer?.begin();
+        const environment = conditions.current;
+        fleetLayer?.conditions(
+          environment.hour,
+          environment.phase,
+          environment.options.rain,
+          quality.level,
+        );
         if (browseStops && fleetLayer) {
           for (const stop of nearbyStopsRef.current) fleetLayer.addStop(stop);
         }
-        const showPlatforms = Boolean(useModels && fleetLayer && platformsRef.current.length);
-        if (showingPlatforms !== showPlatforms && map.getLayer("tj-stops-circle")) {
+        const showPlatforms = Boolean(
+          useModels && fleetLayer && platformsRef.current.length,
+        );
+        if (
+          showingPlatforms !== showPlatforms &&
+          map.getLayer("tj-stops-circle")
+        ) {
           showingPlatforms = showPlatforms;
-          map.setLayoutProperty("tj-stops-circle", "visibility", showPlatforms ? "none" : "visible");
+          map.setLayoutProperty(
+            "tj-stops-circle",
+            "visibility",
+            showPlatforms ? "none" : "visible",
+          );
           if (map.getLayer("tj-stop-names")) {
-            map.setLayoutProperty("tj-stop-names", "text-radial-offset", showPlatforms ? 2.3 : 1.05);
+            map.setLayoutProperty(
+              "tj-stop-names",
+              "text-radial-offset",
+              showPlatforms ? 2.3 : 1.05,
+            );
           }
         }
         if (useModels && fleetLayer) {
           for (const platform of platformsRef.current) {
             const [lng, lat] = platform.coordinate;
-            if (lng >= minLng && lng <= maxLng && lat >= minLat && lat <= maxLat) {
+            if (
+              lng >= minLng &&
+              lng <= maxLng &&
+              lat >= minLat &&
+              lat <= maxLat
+            ) {
               fleetLayer.addStop(platform);
             }
           }
         }
 
-        // Group same-corridor same-direction buses for MIN_HEADWAY_METERS spacing
+        // Each corridor follows its own directed fleet.
         const buses = busesRef.current;
         for (let i = 0; i < buses.length; i++) {
           const bus = buses[i];
@@ -814,22 +967,28 @@ export function SpatialMap3D({
           } else if (!hasCrewHold) {
             let limit = bus.isStalled ? 2.5 : bus.baseSpeedKmh;
             if (bus.dwellRemainingSec <= dt + 1e-8) {
-              for (const other of fleetsByCode.current.get(bus.corridorCode) ?? []) {
-                if (other === bus || other.direction !== bus.direction) continue;
-                const gap = other.distanceMeters - bus.distanceMeters;
-                if (gap > 0 && gap < MIN_HEADWAY_METERS) {
-                  limit = Math.min(limit, other.speedKmh * 0.5, 8);
-                }
-              }
+              limit = Math.min(
+                limit,
+                followingLimit(
+                  bus,
+                  fleetsByCode.current.get(bus.corridorCode) ?? [],
+                  isOut ? prep.outLen : prep.inLen,
+                  prep.inbound.length > 1,
+                  dt,
+                ),
+              );
             }
             advanceSimulatedBus(bus, prep, dt, limit);
           }
           if (hasCrewHold && crewInfo) {
             bus.speedKmh = 0;
-            bus.motionStatus = OPERATIONAL_STATUS_META[crewInfo.status].motionStatus;
+            bus.motionStatus =
+              OPERATIONAL_STATUS_META[crewInfo.status].motionStatus;
           }
-          const scheduledStop = bus.motionStatus === "Berhenti di halte" ||
-            bus.motionStatus === "Mendekati halte" || bus.motionStatus === "Menambah kecepatan";
+          const scheduledStop =
+            bus.motionStatus === "Berhenti di halte" ||
+            bus.motionStatus === "Mendekati halte" ||
+            bus.motionStatus === "Menambah kecepatan";
           bus.delayMinutes = computeDelayMinutes(
             bus.baseSpeedKmh,
             scheduledStop || hasCrewHold ? bus.baseSpeedKmh : bus.speedKmh,
@@ -838,7 +997,8 @@ export function SpatialMap3D({
           );
 
           const nextIsOut = bus.direction === "outbound";
-          const moved = previousDistance !== bus.distanceMeters || isOut !== nextIsOut;
+          const moved =
+            previousDistance !== bus.distanceMeters || isOut !== nextIsOut;
           if (moved) {
             const sampled = samplePolylineAtDistance(
               nextIsOut ? prep.outbound : prep.inbound,
@@ -848,9 +1008,14 @@ export function SpatialMap3D({
               prep.laneOffsetMeters,
             );
             bus.coordinate = sampled.coordinate;
-            bus.bearing = bus.dwellRemainingSec > 0 || nextIsOut !== isOut
-              ? sampled.bearing
-              : interpolateAngle(bus.bearing, sampled.bearing, Math.min(1, dt * 8));
+            bus.bearing =
+              bus.dwellRemainingSec > 0 || nextIsOut !== isOut
+                ? sampled.bearing
+                : interpolateAngle(
+                    bus.bearing,
+                    sampled.bearing,
+                    Math.min(1, dt * 8),
+                  );
           }
 
           // Route-triggered activation + Zoom LOD + Viewport Culling
@@ -910,9 +1075,10 @@ export function SpatialMap3D({
 
             const entry = busMarkersRef.current.get(bus.id)!;
             if (existing && moved) entry.marker.setLngLat(bus.coordinate);
-            const platform = bus.motionStatus === "Berhenti di halte"
-              ? stopPlacements(prep, bus.direction)[bus.lastStoppedIndex]
-              : undefined;
+            const platform =
+              bus.motionStatus === "Berhenti di halte"
+                ? stopPlacements(prep, bus.direction)[bus.lastStoppedIndex]
+                : undefined;
             if (platform && useModels && allFleet && !activeCode) {
               fleetLayer?.serveStop(platform);
             }
@@ -935,12 +1101,24 @@ export function SpatialMap3D({
               }
             } else if (platform) {
               const frame = boardingFrame(bus.dwellRemainingSec, platform);
-              const activity = selBusId !== bus.id ? "" :
-                frame.open < 1 && bus.dwellRemainingSec < 1 ? "Tutup pintu · " :
-                frame.open < 1 ? "Buka pintu · " :
-                platform.dropoff && frame.off < 1 ? "Turun · " :
-                platform.pickup && frame.on < 1 ? "Naik · " : "";
-              const label = bus.corridorCode + " · " + activity + Math.ceil(bus.dwellRemainingSec) + " dtk";
+              const activity =
+                selBusId !== bus.id
+                  ? ""
+                  : frame.open < 1 && bus.dwellRemainingSec < 1
+                    ? "Tutup pintu · "
+                    : frame.open < 1
+                      ? "Buka pintu · "
+                      : platform.dropoff && frame.off < 1
+                        ? "Turun · "
+                        : platform.pickup && frame.on < 1
+                          ? "Naik · "
+                          : "";
+              const label =
+                bus.corridorCode +
+                " · " +
+                activity +
+                Math.ceil(bus.dwellRemainingSec) +
+                " dtk";
               if (entry.badge.textContent !== label) {
                 entry.badge.textContent = label;
                 entry.badge.style.backgroundColor = "#006952";
@@ -953,9 +1131,15 @@ export function SpatialMap3D({
             }
 
             const isSelected = bus.id === selBusId;
-            const modeled = useModels && fleetLayer?.add(bus, prep.corridor.serviceType, isSelected);
+            const modeled =
+              useModels &&
+              fleetLayer?.add(bus, prep.corridor.serviceType, isSelected);
             entry.body.style.visibility = modeled ? "hidden" : "visible";
-            entry.badge.style.top = modeled ? (isSelected ? "-35px" : "-21px") : "";
+            entry.badge.style.top = modeled
+              ? isSelected
+                ? "-35px"
+                : "-21px"
+              : "";
             entry.root.style.zIndex = isSelected ? "20" : "10";
             if (isSelected) {
               entry.ring.classList.remove("hidden");
@@ -970,17 +1154,98 @@ export function SpatialMap3D({
 
         fleetLayer?.end();
 
+        // Only borrow the camera when tracking a selected simulated bus.
+        // A drag, wheel or pinch hands control back immediately.
+        const tracked = selBusId
+          ? buses.find((b) => b.id === selBusId)
+          : undefined;
+        const cinema =
+          environment.options.cinema &&
+          environment.show3DBuildings &&
+          (environment.snapState !== "full" ||
+            map.getCanvas().clientWidth >= 768) &&
+          autoFollowRef.current &&
+          !reduceMotion.matches &&
+          useModels;
+        const arriving =
+          tracked?.motionStatus === "Berhenti di halte" &&
+          tracked.dataSource !== "live_gps";
+        if (shot && (!cinema || !arriving || shot.id !== selBusId)) {
+          if (
+            tracked &&
+            shot.id === selBusId &&
+            environment.show3DBuildings &&
+            autoFollowRef.current
+          ) {
+            map.easeTo({
+              center: tracked.coordinate,
+              offset: trackingOffset(map, environment.snapState),
+              zoom: shot.zoom,
+              bearing: shot.bearing,
+              pitch: shot.pitch,
+              duration: reduceMotion.matches ? 0 : 850,
+            });
+            flyToUntilRef.current = now + 900;
+          }
+          shot = undefined;
+        }
+        if (
+          !shot &&
+          cinema &&
+          tracked &&
+          arriving &&
+          tracked.dwellRemainingSec > 2.4 &&
+          now >= flyToUntilRef.current &&
+          !map.isMoving()
+        ) {
+          const prep = preparedMapRef.current.get(tracked.corridorCode);
+          const platform =
+            prep &&
+            stopPlacements(prep, tracked.direction)[tracked.lastStoppedIndex];
+          if (platform) {
+            shot = {
+              id: tracked.id,
+              zoom,
+              bearing: mapBearing,
+              pitch: map.getPitch(),
+            };
+            const width = map.getCanvas().clientWidth;
+            const available = width - (width < 768 ? 90 : 560);
+            map.easeTo({
+              center: tracked.coordinate,
+              zoom: Math.min(
+                20.8,
+                20.1 + Math.log2(Math.max(200, available) / 300),
+              ),
+              pitch: 54,
+              bearing: platform.bearing - 74 * platform.side,
+              offset: trackingOffset(map, environment.snapState),
+              duration: 950,
+            });
+          }
+        }
         // Sync telemetry to React state ONLY every 500ms for selectedBusId
         if (selBusId && now - lastTelemetrySync >= 500) {
           lastTelemetrySync = now;
-          const selBus = buses.find((b) => b.id === selBusId);
+          const selBus = tracked;
           if (selBus) {
             const snapshot = buildTelemetrySnapshot(selBus);
             onTelemetryUpdateRef.current(snapshot);
-            if (autoFollowRef.current && now >= flyToUntilRef.current &&
-              map.getCenter().distanceTo(maplibregl.LngLat.convert(selBus.coordinate)) > 0.1) {
+            const offset = trackingOffset(map, environment.snapState);
+            const projected = map.project(selBus.coordinate);
+            const canvas = map.getCanvas();
+            if (
+              !shot &&
+              autoFollowRef.current &&
+              now >= flyToUntilRef.current &&
+              Math.hypot(
+                projected.x - canvas.clientWidth / 2 - offset[0],
+                projected.y - canvas.clientHeight / 2 - offset[1],
+              ) > 0.5
+            ) {
               map.easeTo({
                 center: selBus.coordinate,
+                offset,
                 duration: 450,
                 easing: (t: number) => t,
               });
@@ -1059,7 +1324,9 @@ export function SpatialMap3D({
         catalog = [...unique.values()];
       }
       const bounds = map.getBounds();
-      nearbyStopsRef.current = catalog.filter((stop) => bounds.contains(stop.coordinate));
+      nearbyStopsRef.current = catalog.filter((stop) =>
+        bounds.contains(stop.coordinate),
+      );
     };
     refresh();
     map.on("moveend", refresh);
@@ -1067,7 +1334,13 @@ export function SpatialMap3D({
       map.off("moveend", refresh);
       nearbyStopsRef.current = [];
     };
-  }, [mapLoaded, selectedCorridorCode, activeItinerary, preparedMap, serviceFilter]);
+  }, [
+    mapLoaded,
+    selectedCorridorCode,
+    activeItinerary,
+    preparedMap,
+    serviceFilter,
+  ]);
 
   // Update corridor GeoJSON source, highlight & stop markers when corridors/selection change
   useEffect(() => {
@@ -1182,8 +1455,13 @@ export function SpatialMap3D({
         );
       }
 
-      const activePrep = selectedCorridorCode ? preparedMap.get(selectedCorridorCode) : undefined;
-      platformsRef.current = activePrep && !activeItinerary ? stopPlacements(activePrep, tripSelection) : [];
+      const activePrep = selectedCorridorCode
+        ? preparedMap.get(selectedCorridorCode)
+        : undefined;
+      platformsRef.current =
+        activePrep && !activeItinerary
+          ? stopPlacements(activePrep, tripSelection)
+          : [];
       const stopsSource = map.getSource("tj-stops") as
         | maplibregl.GeoJSONSource
         | undefined;
@@ -1191,13 +1469,22 @@ export function SpatialMap3D({
         const activeCorridor = corridors.find(
           (c) => c.code === selectedCorridorCode,
         );
-        const features = activeCorridor && !activeItinerary
-          ? selectTrip(activeCorridor, tripSelection).stops.map((s, index, sequence) => ({
-              type: "Feature" as const,
-              properties: { name: s.name, terminal: index === 0 || index === sequence.length - 1 },
-              geometry: { type: "Point" as const, coordinates: s.coordinate },
-            }))
-          : [];
+        const features =
+          activeCorridor && !activeItinerary
+            ? selectTrip(activeCorridor, tripSelection).stops.map(
+                (s, index, sequence) => ({
+                  type: "Feature" as const,
+                  properties: {
+                    name: s.name,
+                    terminal: index === 0 || index === sequence.length - 1,
+                  },
+                  geometry: {
+                    type: "Point" as const,
+                    coordinates: s.coordinate,
+                  },
+                }),
+              )
+            : [];
         stopsSource.setData({ type: "FeatureCollection", features });
       }
 
@@ -1444,6 +1731,7 @@ export function SpatialMap3D({
         flyToUntilRef.current = performance.now() + 900;
         map.flyTo({
           center: selBus.coordinate,
+          offset: trackingOffset(map, snapState),
           zoom: Math.max(map.getZoom(), show3DBuildings ? 17 : 15.4),
           pitch: show3DBuildings ? 58 : 0,
           duration: 750,
@@ -1472,6 +1760,7 @@ export function SpatialMap3D({
   return (
     <div className="fixed inset-0 z-0 bg-zinc-100">
       <div ref={containerRef} className="w-full h-full" />
+      {options.rain && <MapRain lightweight={graphics === "hemat"} />}
 
       {/* Top-Left Contextual Pills (Back from Bus / Active Corridor / Active Detour) */}
       <div className="fixed left-3.5 md:left-[476px] top-[72px] md:top-5 z-20 flex flex-wrap items-center gap-2 pointer-events-none">
@@ -1503,7 +1792,11 @@ export function SpatialMap3D({
               if (selBus && mapRef.current) {
                 mapRef.current.flyTo({
                   center: selBus.coordinate,
-                  zoom: Math.max(mapRef.current.getZoom(), show3DBuildings ? 17 : 15.4),
+                  offset: trackingOffset(mapRef.current, snapState),
+                  zoom: Math.max(
+                    mapRef.current.getZoom(),
+                    show3DBuildings ? 17 : 15.4,
+                  ),
                   duration: 600,
                 });
               }
@@ -1571,6 +1864,10 @@ export function SpatialMap3D({
 
       {/* Vertical Spatial Control Dock */}
       <MapControls
+        options={options}
+        graphics={graphics}
+        hour={hour}
+        onOptions={setOptions}
         onZoomIn={handleZoomIn}
         onZoomOut={handleZoomOut}
         onResetCamera={handleResetCamera}

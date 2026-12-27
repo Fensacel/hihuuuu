@@ -1,4 +1,83 @@
 import type { Map as TransitMap, LayerSpecification } from "maplibre-gl";
+import type { Daylight } from "@/lib/mapSimulation";
+
+// Change only the original basemap. Route colours, accessibility halos and
+// incident markers keep their own palette in every lighting condition.
+export function lightBaseMap(
+  map: TransitMap,
+  layers: LayerSpecification[],
+  phase: Daylight,
+  rain: boolean,
+) {
+  const dark = phase === "malam",
+    warm = phase === "senja";
+  const restore = phase === "siang" && !rain;
+  const ground = dark ? "#142339" : warm ? "#eed1bd" : "#d4dfe6";
+  const water = dark ? "#0b3c54" : warm ? "#81abbe" : "#8ab3ca";
+  const building = dark ? "#2d4564" : warm ? "#e4ae92" : "#b8c9d5";
+  for (const layer of layers) {
+    if (!map.getLayer(layer.id)) continue;
+    const id = layer.id.toLowerCase();
+    const paint = layer.paint as
+      | Record<string, Parameters<TransitMap["setPaintProperty"]>[2]>
+      | undefined;
+    function color(
+      property: Parameters<TransitMap["setPaintProperty"]>[1],
+      value: string,
+    ) {
+      map.setPaintProperty(
+        layer.id,
+        property,
+        restore ? paint?.[property] : value,
+      );
+    }
+    if (layer.type === "background") color("background-color", ground);
+    if (layer.type === "fill")
+      color(
+        "fill-color",
+        /water|river/.test(id)
+          ? water
+          : /park|forest|grass/.test(id)
+            ? dark
+              ? "#153f42"
+              : warm
+                ? "#adba85"
+                : "#9cbdaf"
+            : id.includes("building")
+              ? building
+              : ground,
+      );
+    if (layer.type === "line" && !layer.paint?.["line-pattern"]) {
+      color(
+        "line-color",
+        /water|river/.test(id)
+          ? water
+          : /casing|outline|boundary/.test(id)
+            ? dark
+              ? "#27384f"
+              : "#acb4bf"
+            : dark
+              ? "#47607d"
+              : warm
+                ? "#fff2d6"
+                : "#edf5f8",
+      );
+    }
+    if (layer.type === "symbol" && layer.layout?.["text-field"]) {
+      color("text-color", dark ? "#cbdded" : "#42536b");
+      color("text-halo-color", ground);
+    }
+  }
+  if (restore) tintBaseMap(map, layers);
+  if (map.getLayer("tj-3d-buildings"))
+    map.setPaintProperty(
+      "tj-3d-buildings",
+      "fill-extrusion-color",
+      restore
+        ? ["interpolate", ["linear"], ["zoom"], 13.5, "#e0e8f1", 17, "#fbfaf7"]
+        : building,
+    );
+}
 
 export function tintBaseMap(map: TransitMap, layers: LayerSpecification[]) {
   for (const layer of layers) {

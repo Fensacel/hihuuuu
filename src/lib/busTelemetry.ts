@@ -114,6 +114,8 @@ function buildPlacements(prep: PreparedCorridor, selection: string) {
       brt,
       corridorCode: prep.corridor.code,
       station: stop.stationId ?? stationId(stop),
+      connections: stop.connectedCorridors.length,
+      terminal: index === 0 || index === trip.stops.length - 1,
       direction: selection,
       index,
       pickup: !stop.noPickup && index < trip.stops.length - 1,
@@ -144,6 +146,11 @@ export function advanceSimulatedBus(
   let next = bus.lastStoppedIndex + 1;
   while (next < stops.length && stops[next] < bus.distanceMeters) next++;
   if (next === stops.length && bus.distanceMeters >= length) {
+    if (speedLimit <= 0) {
+      bus.speedKmh = 0;
+      bus.motionStatus = "Tertahan lalu lintas";
+      return;
+    }
     const previous = out ? prep.corridor.stops : returnStops(prep.corridor);
     bus.direction = out && prep.inbound.length > 1 ? "inbound" : "outbound";
     const following =

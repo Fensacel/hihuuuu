@@ -40,6 +40,51 @@ function movingBus(distanceMeters, direction = "outbound") {
     motionStatus: "Melaju stabil",
   };
 }
+test("unequal-speed fleets keep their clearance through GTFS turnarounds and loops", async () => {
+  const { followingLimit, initialDistance, CLEARANCE } = await import(
+    "@/lib/mapSimulation"
+  );
+  for (const code of ["1", "9ST"]) {
+    const prep = prepare(corridor(code));
+    const returns = prep.inbound.length > 1;
+    const total = prep.outLen + (returns ? prep.inLen : 0);
+    const fleet = Array.from({ length: 6 }, (_, i) => {
+      const d = initialDistance(i, 6, total);
+      const speed = 23 + i * 3;
+      return {
+        ...movingBus(
+          d >= prep.outLen ? d - prep.outLen : d,
+          d >= prep.outLen ? "inbound" : "outbound",
+        ),
+        id: String(i),
+        baseSpeedKmh: speed,
+        speedKmh: speed,
+        turns: 0,
+      };
+    });
+    const pos = (b) =>
+      b.distanceMeters + (b.direction === "inbound" ? prep.outLen : 0);
+    let minimum = total;
+    for (let tick = 0; tick < Math.ceil(total * 2.5); tick++) {
+      for (const b of fleet) {
+        const length = b.direction === "outbound" ? prep.outLen : prep.inLen;
+        const limit = followingLimit(b, fleet, length, returns, 0.1);
+        const before = b.distanceMeters;
+        advanceSimulatedBus(b, prep, 0.1, limit);
+        if (b.distanceMeters < before) b.turns++;
+      }
+      for (let j = 0; j < fleet.length; j++) {
+        const gap = pos(fleet[(j + 1) % fleet.length]) - pos(fleet[j]);
+        minimum = Math.min(minimum, gap < 0 ? gap + total : gap);
+      }
+    }
+    assert.ok(minimum >= CLEARANCE - 1e-6, code + " minimum " + minimum);
+    assert.ok(
+      fleet.every((b) => b.turns > 0),
+      code + " must not deadlock",
+    );
+  }
+});
 test("a bus brakes without jumping, waits 5 s at the correct platform and moves off", () => {
   const prep = prepare(corridor("9"));
   const stop = prep.inStopDistances[1];

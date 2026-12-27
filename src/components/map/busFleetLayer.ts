@@ -10,8 +10,13 @@ import {
   DOOR_HALF_WIDTH,
   halfLength,
 } from "@/lib/vehicles/tjBus";
-import { createShelter } from "@/lib/vehicles/tjShelter";
-import { createPlatformCrowd } from "@/lib/vehicles/passengers";
+import {
+  createShelter,
+  lampGlow,
+  streetLights,
+} from "@/lib/vehicles/tjShelter";
+import { createPlatformCrowd, createCabin } from "@/lib/vehicles/passengers";
+import { crowdLevel, type Graphics, type Daylight } from "@/lib/mapSimulation";
 import { updateInstances } from "@/lib/vehicles/vehicleParts";
 import { boardingFrame, doorCenters, doorTravel } from "@/lib/boarding";
 import type { StopPlacement } from "@/lib/busTelemetry";
@@ -30,7 +35,14 @@ export function attachFleetLayer(map: TransitMap) {
   const camera = new THREE.Camera();
   const sun = new THREE.DirectionalLight(0xfff8ed, 2.12);
   sun.position.set(-5, 8, 4);
-  scene.add(sun, new THREE.HemisphereLight(0xeaf6ff, 0xc4ccde, 1.87));
+  const sky = new THREE.HemisphereLight(0xeaf6ff, 0xc4ccde, 1.87);
+  scene.add(sun, sky);
+  let hour = 12,
+    light: Daylight = "siang",
+    graphics: Graphics = "detail",
+    raining = false;
+  const platformLoad = (stop: StopPlacement) =>
+    crowdLevel(hour, stop.connections, stop.terminal);
   const matrix = new THREE.Matrix4();
   const anchor = new THREE.Matrix4();
   const size = new THREE.Vector3();
@@ -57,6 +69,10 @@ export function attachFleetLayer(map: TransitMap) {
     | "shelterRoof"
     | "highLeaf"
     | "lowLeaf"
+    | "lightPool"
+    | `poles-${boolean}-${boolean}`
+    | `open-${string}`
+    | `cabin-${string}`
     | "lowCoach",
     { mesh: THREE.InstancedMesh; dimension: number }
   >();
@@ -130,7 +146,7 @@ export function attachFleetLayer(map: TransitMap) {
       const tilt = map.getPitch();
       // In close-up all three models share a common local metre. Independent
       // icon scaling would otherwise separate the sill, the queue and the gate.
-      const close = map.getZoom() >= 16;
+      const close = map.getZoom() >= (graphics === "hemat" ? 16.8 : 16);
       const localScale = Math.max(1, mpp * 5.2);
       docked.clear();
       arrivals.clear();
@@ -173,6 +189,7 @@ export function attachFleetLayer(map: TransitMap) {
               waitingOrigins.get(stop)!,
               0,
               stop.brt ? HIGH_FLOOR : LOW_FLOOR,
+              platformLoad(stop),
             );
           continue;
         }
@@ -225,6 +242,36 @@ export function attachFleetLayer(map: TransitMap) {
         );
         mesh.setMatrixAt(mesh.count++, matrix);
         if (close) {
+          const lit = light !== "siang" || raining;
+          const lampKey = `poles-${stop.brt}-${lit}` as const;
+          let poles = batches.get(lampKey);
+          if (!poles) {
+            poles = makeBatch(streetLights(stop.brt, lit), 0);
+            batches.set(lampKey, poles);
+            stationMeshes.add(poles.mesh);
+          }
+          poles.mesh.setMatrixAt(poles.mesh.count++, matrix);
+          if (lit) {
+            let pool = batches.get("lightPool");
+            if (!pool) {
+              pool = makeBatch(lampGlow(), 0, 1024);
+              batches.set("lightPool", pool);
+              stationMeshes.add(pool.mesh);
+            }
+            for (const s of sides) {
+              const z = (stop.brt ? 7.76 : 4.13) * s;
+              local
+                .makeScale(3, 1, 3)
+                .setPosition(halfWidth, 0.055, z)
+                .premultiply(matrix);
+              pool.mesh.setMatrixAt(pool.mesh.count++, local);
+              local
+                .makeScale(1.34, 1, 1.34)
+                .setPosition(halfWidth - 1.2, 5.8, z)
+                .premultiply(matrix);
+              pool.mesh.setMatrixAt(pool.mesh.count++, local);
+            }
+          }
           const roof = batches.get(roofKey)!.mesh;
           roof.setMatrixAt(roof.count++, matrix);
           local.makeRotationY(-angle).scale(size.setScalar(scale));
@@ -237,7 +284,13 @@ export function attachFleetLayer(map: TransitMap) {
           pose.copy(local);
           waitingOrigins.set(stop, pose);
           if (!waiting)
-            crowd?.add(stop, pose, 0, stop.brt ? HIGH_FLOOR : LOW_FLOOR);
+            crowd?.add(
+              stop,
+              pose,
+              0,
+              stop.brt ? HIGH_FLOOR : LOW_FLOOR,
+              platformLoad(stop),
+            );
         }
       }
       if (close)
@@ -247,6 +300,7 @@ export function attachFleetLayer(map: TransitMap) {
             waitingOrigins.get(stop)!,
             bus.dwellRemainingSec,
             stop.brt ? HIGH_FLOOR : LOW_FLOOR,
+            platformLoad(stop),
           );
         }
       crowd?.end();
@@ -261,13 +315,20 @@ export function attachFleetLayer(map: TransitMap) {
         const brt = service === "BRT Utama";
         const floor = brt ? HIGH_FLOOR : LOW_FLOOR;
         const centers = doorCenters(brt);
-        const key = type === "classic" && !brt ? "lowCoach" : type;
+        const openRoof =
+          close &&
+          (selected
+            ? map.getZoom() >= 17
+            : graphics !== "hemat" && map.getZoom() >= 19.5);
+        const bodyType = type === "classic" && !brt ? "lowCoach" : type;
+        const key = openRoof ? (`open-${bodyType}` as const) : bodyType;
         let batch = batches.get(key);
         if (!batch) {
           const cfg = getVehicleConfig(type);
           const source = createBusModel(cfg, true, undefined, {
             centers,
             floor,
+            openRoof,
           }).children[0] as THREE.Mesh;
           batch = makeBatch(source, halfLength(cfg) * 2);
           batches.set(key, batch);
@@ -289,6 +350,16 @@ export function attachFleetLayer(map: TransitMap) {
           (pos.y - center.y) / unit,
         );
         mesh.setMatrixAt(mesh.count++, matrix);
+        if (openRoof) {
+          const load = crowdLevel(hour, 0, false);
+          const cabinKey = `cabin-${bodyType}-${load}` as const;
+          let cabin = batches.get(cabinKey);
+          if (!cabin) {
+            cabin = makeBatch(createCabin(length / 2, floor, brt, load), 0);
+            batches.set(cabinKey, cabin);
+          }
+          cabin.mesh.setMatrixAt(cabin.mesh.count++, matrix);
+        }
         const leafKey = brt ? "highLeaf" : "lowLeaf";
         let leaves = batches.get(leafKey);
         if (!leaves) {
@@ -338,6 +409,27 @@ export function attachFleetLayer(map: TransitMap) {
   };
   map.addLayer(layer);
   return {
+    conditions(wib: number, phase: Daylight, rain: boolean, quality: Graphics) {
+      if (
+        hour === wib &&
+        light === phase &&
+        rain === raining &&
+        graphics === quality
+      )
+        return;
+      hour = wib;
+      light = phase;
+      raining = rain;
+      graphics = quality;
+      layoutChanged = true;
+      const night = phase === "malam",
+        dusk = phase === "senja";
+      sun.color.setHex(night ? 0x9dbfff : dusk ? 0xffaf66 : 0xfff8ed);
+      sun.intensity = (night ? 1.35 : dusk ? 2.35 : 2.12) * (rain ? 0.72 : 1);
+      sky.color.setHex(night ? 0xb2c9ff : dusk ? 0xffdfd0 : 0xeaf6ff);
+      sky.intensity = night ? 1.23 : 1.87;
+      map.triggerRepaint();
+    },
     begin() {
       visible.length = 0;
       platforms.length = 0;

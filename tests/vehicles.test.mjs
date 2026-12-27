@@ -5,7 +5,8 @@ import { Box3, Vector3 } from "three";
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (specifier.endsWith("/vehicleParts")) specifier += ".ts";
+    if (specifier.endsWith("/vehicleParts") || specifier === "../boarding")
+      specifier += ".ts";
     if (specifier.endsWith(".ts"))
       return { ...next(specifier, context), format: "module-typescript" };
     return next(specifier, context);

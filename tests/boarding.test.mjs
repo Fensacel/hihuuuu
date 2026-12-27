@@ -12,15 +12,56 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { boardingFrame, doorTravel, doorCenters, DWELL_SECONDS } = await import(
-  "../src/lib/boarding.ts"
-);
+const {
+  boardingFrame,
+  doorTravel,
+  doorCenters,
+  DWELL_SECONDS,
+  accessLayout,
+  accessPath,
+} = await import("../src/lib/boarding.ts");
 const stop = { pickup: true, dropoff: true };
-const { createPlatformCrowd } = await import(
+const { createPlatformCrowd, createCabin } = await import(
   "../src/lib/vehicles/passengers.ts"
 );
 const { createBusModel } = await import("../src/lib/vehicles/tjBus.ts");
 const { getVehicleConfig } = await import("../src/lib/weave3d/gameConfig.ts");
+test("both access paths stay within the stair opening and go from street to deck", () => {
+  for (const brt of [true, false])
+    for (const entering of [true, false]) {
+      const { deck, edge, width, offset } = accessLayout(brt);
+      let last = entering ? 0 : deck;
+      for (let i = 0; i <= 100; i++) {
+        const { x, y, z } = accessPath(brt, entering, i / 100);
+        assert.ok(entering ? y >= last : y <= last);
+        if (x >= edge - 0.3)
+          assert.ok(Math.abs(Math.abs(z) - offset) < width / 2 - 0.25);
+        last = y;
+      }
+      assert.ok(Math.abs(last - (entering ? deck : 0)) < 1e-6);
+    }
+});
+test("interior seating keeps doorways free on both sides even during rush hour", () => {
+  for (const [half, brt] of [
+    [5.25, true],
+    [5.25, false],
+    [4.3, false],
+    [3.1, false],
+  ]) {
+    const floor = brt ? 1.04 : 0.49;
+    const mesh = createCabin(half, floor, brt, 2);
+    for (const z of doorCenters(brt))
+      for (const h of [0.25, 0.76, 1.4]) {
+        const ray = new Raycaster(
+          new Vector3(2, floor + h, z),
+          new Vector3(-1, 0, 0),
+        );
+        assert.equal(ray.intersectObject(mesh).length, 0);
+      }
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+  }
+});
 
 test("idle passengers reuse matrices and update only the changed tail", () => {
   const scene = new Scene(),
@@ -49,7 +90,8 @@ test("idle passengers reuse matrices and update only the changed tail", () => {
     }
   assert.ok(changed > 0);
   assert.notDeepEqual(frame(0, 5), initial);
-  assert.equal(scene.children.at(-1).count, idleCounts.at(-1) + 4);
+  // Alighting passengers now leave the platform through the access path.
+  assert.equal(scene.children.at(-1).count, idleCounts.at(-1));
   const shifted = frame(0, 5);
   assert.deepEqual(frame(0, 5), shifted);
   crowd.dispose();
@@ -68,11 +110,11 @@ test("a full viewport fits all instance buffers across repeated arrivals", () =>
     for (const remaining of [3, 1.5, 0.1, 0]) {
       crowd.begin();
       for (const platform of stops)
-        crowd.add(platform, matrix, remaining, 1.04);
+        crowd.add(platform, matrix, remaining, 1.04, 2);
       crowd.end();
       for (const mesh of scene.children)
         assert.ok(mesh.count <= mesh.instanceMatrix.count);
-      if (remaining === 1.5) assert.equal(scene.children.at(-1).count, 4096);
+      if (remaining === 1.5) assert.equal(scene.children.at(-1).count, 6144);
     }
   crowd.dispose();
 });

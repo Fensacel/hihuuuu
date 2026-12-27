@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { Parts, updateInstances } from "./vehicleParts";
-import { boardingFrame, doorCenters } from "../boarding";
+import { accessPath, boardingFrame, doorCenters } from "../boarding";
 import type { StopPlacement } from "../busTelemetry";
 
 const shirts = [0xff9527, 0x008e8b, 0xe24b57, 0x7351cf, 0x2481ea, 0xf9eac6];
@@ -55,6 +55,82 @@ function limb(leg: boolean) {
   return p.merge();
 }
 
+// A single static cabin mesh per model and occupancy level. Side-facing
+// seats leave the centre aisle and the sliding door openings clear.
+export function createCabin(
+  half: number,
+  floor: number,
+  brt: boolean,
+  load: number,
+) {
+  const cabin = new Parts();
+  const rows = brt
+    ? [-2.35, -1.41, -0.47, 0.47, 1.41, 2.35]
+    : half < 4
+      ? [-1.36, 1.34, 2.18]
+      : [-2.68, -1.62, 1.56, 2.62, 3.5];
+  function rider(
+    x: number,
+    z: number,
+    yaw: number,
+    id: number,
+    seated: boolean,
+  ) {
+    const p = new Parts();
+    p.pieces.push(commuter(id % 6));
+    for (const s of [-1, 1]) {
+      p.pieces.push(limb(false).translate(s * 0.27, 1.29, 0));
+      if (seated) {
+        p.box(0x273850, 0.105 * s, 0.72, -0.14, 0.16, 0.17, 0.49);
+        p.box(0x273850, 0.105 * s, 0.49, -0.34, 0.16, 0.42, 0.17);
+        p.box(0x101827, s * 0.105, 0.27, -0.39, 0.18, 0.14, 0.29);
+      } else p.pieces.push(limb(true).translate(s * 0.105, 0.8, 0));
+    }
+    cabin.pieces.push(
+      p
+        .merge()
+        .scale(0.9, 0.9, 0.9)
+        .rotateY(yaw)
+        .translate(x, floor + (seated ? -0.14 : 0.02), z),
+    );
+  }
+  for (const s of [-1, 1]) {
+    rows.forEach((z, i) => {
+      cabin.box(
+        i === 0 ? 0xf06489 : 0x087aca,
+        s * 0.88,
+        floor + 0.39,
+        z,
+        0.51,
+        0.14,
+        0.65,
+      );
+      cabin.box(0x064685, s * 1.12, floor + 0.71, z, 0.09, 0.69, 0.65);
+      cabin.box(0x43566d, s * 0.93, floor + 0.2, z, 0.26, 0.4, 0.31);
+      if ((i + (s > 0 ? 1 : 0)) % 3 <= load)
+        rider(0.9 * s, z, (s * Math.PI) / 2, i + (s > 0 ? 2 : 0), true);
+    });
+    cabin.box(0xffbb23, s * 0.49, 2.62, 0, 0.055, 0.055, half * 2 - 0.7);
+    for (const z of rows.filter((_, i) => i % 2 === 0)) {
+      cabin.box(0xffbb23, s * 0.49, 2.48, z, 0.035, 0.27, 0.035);
+      cabin.box(0xfff1c2, s * 0.49, 2.35, z, 0.06, 0.045, 0.19);
+    }
+  }
+  const standing = brt
+    ? [0.1, 1.34, -1.48]
+    : half < 4
+      ? [1.75]
+      : [1.51, -1.6, 2.86];
+  standing
+    .slice(0, load + 1)
+    .forEach((z, i) => rider(0, z, i % 2 ? 0 : Math.PI, i + 3, false));
+  cabin.box(0x223d55, 0.65, floor + 0.54, -half + 0.33, 0.83, 0.54, 0.45);
+  return new THREE.Mesh(
+    cabin.merge(),
+    new THREE.MeshStandardMaterial({ vertexColors: true }),
+  );
+}
+
 export function createPlatformCrowd(scene: THREE.Scene) {
   const material = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -69,9 +145,9 @@ export function createPlatformCrowd(scene: THREE.Scene) {
     return mesh;
   }
   // At most 256 visible shelters with two gates each. Variants alternate per gate.
-  const bodies = shirts.map((_, i) => batch(commuter(i), 512));
-  const legs = batch(limb(true), 4096),
-    arms = batch(limb(false), 4096);
+  const bodies = shirts.map((_, i) => batch(commuter(i), 1024));
+  const legs = batch(limb(true), 6144),
+    arms = batch(limb(false), 6144);
   const meshes = [...bodies, legs, arms];
   const base = new THREE.Matrix4(),
     pose = new THREE.Matrix4(),
@@ -79,7 +155,7 @@ export function createPlatformCrowd(scene: THREE.Scene) {
   const size = new THREE.Vector3();
   const queues = new WeakMap<
     StopPlacement,
-    { first: number; complete: boolean; hasExit?: boolean }
+    { first: number; complete: boolean }
   >();
   // Idle stops are packed before moving passengers. Reuse the unchanged
   // prefix until a stop, its local transform, or its boarding state changes.
@@ -87,6 +163,7 @@ export function createPlatformCrowd(scene: THREE.Scene) {
     stop: StopPlacement;
     origin: THREE.Matrix4;
     counts: number[];
+    density: number;
   }[] = [];
   let reused = 0,
     idleCount = 0,
@@ -132,12 +209,14 @@ export function createPlatformCrowd(scene: THREE.Scene) {
       origin: THREE.Matrix4,
       remaining: number,
       floor: number,
+      density = 0,
     ) {
       const previous = cached[idleCount];
       if (
         !changed &&
         remaining <= 0 &&
         previous?.stop === stop &&
+        previous.density === density &&
         previous.origin.equals(origin)
       ) {
         reused = ++idleCount;
@@ -196,33 +275,44 @@ export function createPlatformCrowd(scene: THREE.Scene) {
             facing - 0.57 * side * on,
             on,
           );
-          // The tail advances from the waiting area, never from the exit.
-          if (on > 0)
+          if (density >= 1)
+            person(second + 2, side * 2.31, deck, gate + 1.84, facing, 0);
+          if (density >= 2)
+            person(
+              id + 2,
+              side * 2.31,
+              deck,
+              gate + 2.81,
+              facing + side * 0.35,
+              0,
+            );
+          if (stage.enter > 0) {
+            const entry = accessPath(brt, true, stage.enter);
             person(
               tail,
-              side * 3.17,
-              deck,
-              gate + 2.9 - 2.04 * on,
-              facing * on,
-              on,
+              side * entry.x,
+              entry.y,
+              gate + entry.z,
+              facing *
+                (entry.turn + THREE.MathUtils.smoothstep(stage.enter, 0.9, 1)),
+              stage.enter * 2,
             );
+          }
         }
-        if (off > 0) {
-          const x = 0.46 + 2.24 * off;
+        if (off > 0 && stage.exit < 1) {
+          const path = accessPath(brt, false, stage.exit);
+          const x = 0.46 + 2.24 * off + path.x - 2.7;
           const turn = THREE.MathUtils.smoothstep(off, 0.54, 1);
-          const z = -0.86 * turn - 1.86 * stage.exit;
-          const look = -facing * (1 - turn);
+          const z = path.z + 0.86 * (1 - turn);
+          const look = -facing * (1 - turn + path.turn);
           person(
             exit,
             side * x,
-            stepHeight(x),
+            off < 1 ? stepHeight(x) : path.y,
             gate + z,
             look,
-            off + stage.exit,
+            off + stage.exit * 2,
           );
-          queue.hasExit = true;
-        } else if (queue.hasExit) {
-          person(exit, side * 2.7, deck, gate - 2.72, 0);
         }
       }
       if (remaining <= 0) {
@@ -230,8 +320,10 @@ export function createPlatformCrowd(scene: THREE.Scene) {
           stop,
           origin: new THREE.Matrix4(),
           counts: [],
+          density,
         };
         entry.stop = stop;
+        entry.density = density;
         entry.origin.copy(origin);
         for (let i = 0; i < meshes.length; i++)
           entry.counts[i] = meshes[i].count;

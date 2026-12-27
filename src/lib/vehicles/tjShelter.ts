@@ -1,5 +1,45 @@
 import * as THREE from "three";
 import { Parts } from "./vehicleParts";
+import { accessLayout } from "../boarding";
+
+// Shared geometry avoids a separate light and shadow pass for every lamp.
+export function streetLights(brt: boolean, lit: boolean) {
+  const pole = new Parts();
+  const back = brt ? 2.5 : 1.78;
+  for (const s of [-1, 1]) {
+    const z = (brt ? 7.76 : 4.13) * s;
+    pole.box(0x334d62, back, 2.89, z, 0.11, 5.78, 0.11);
+    pole.box(0x263945, back, 0.4, z, 0.29, 0.8, 0.29);
+    pole.box(0x66859e, back - 0.77, 5.77, z, 1.66, 0.11, 0.12);
+    pole.box(0x344358, back - 1.5, 5.7, z, 0.72, 0.16, 0.42);
+    pole.box(lit ? 0xffedab : 0xafc1c9, back - 1.5, 5.59, z, 0.62, 0.12, 0.36);
+  }
+  return new THREE.Mesh(
+    pole.merge(),
+    new THREE.MeshBasicMaterial({ vertexColors: true }),
+  );
+}
+
+export function lampGlow() {
+  const g = new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2);
+  const colors = new THREE.BufferAttribute(
+    new Float32Array(g.attributes.position.count * 4),
+    4,
+  );
+  for (let i = 0; i < colors.count; i++)
+    colors.setXYZW(i, 1, 0.62, 0.19, i === 0 ? 0.45 : 0);
+  g.setAttribute("color", colors);
+  return new THREE.Mesh(
+    g,
+    new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+}
 
 // The boarding edge faces local -X. One vertex-coloured mesh per type
 // keeps the whole line renderable in two instanced draws.
@@ -21,7 +61,17 @@ export function createShelter(brt: boolean, cutaway = false) {
   const length = half * 2,
     bays = brt ? 6 : 4,
     bay = (length - 1) / bays;
-  p.box(0x475c74, 0, deck / 2, 0, halfWidth * 2 - 0.27, deck, length - 0.1);
+  // The base ends below the paving so their upper faces never flicker.
+  const baseHeight = deck - 0.14;
+  p.box(
+    0x475c74,
+    0,
+    baseHeight / 2,
+    0,
+    halfWidth * 2 - 0.27,
+    baseHeight,
+    length - 0.1,
+  );
   p.box(0xd7e3ed, 0, deck - 0.07, 0, halfWidth * 2, 0.14, length);
   p.box(yellow, -halfWidth + 0.17, deck + 0.015, 0, 0.21, 0.03, length - 0.1);
   if (brt) p.box(blue, 0, 0.67, 0, halfWidth * 2 - 0.12, 0.26, length - 0.06);
@@ -35,21 +85,38 @@ export function createShelter(brt: boolean, cutaway = false) {
     canopy.box(steel, 0, roof - 0.2, z, halfWidth * 2 - 0.25, 0.14, 0.13);
     if (i === bays) continue;
     const mid = z + bay / 2;
-    // Frosted back panels, sight stripe, bench and boarding gates.
-    canopy.box(
-      i % 2 ? 0x8ecbe1 : 0xa9ddee,
-      back,
-      deck + h * 0.47,
-      mid,
-      0.075,
-      h * 0.86,
-      bay - 0.09,
-    );
-    p.box(white, back, deck + 1.28, mid, 0.1, 0.16, bay);
-    p.box(blue, back, deck + 0.4, mid, 0.12, 0.67, bay);
-    if (i % 2 === 0) {
-      p.box(navy, back - 0.35, deck + 0.36, mid, 0.49, 0.62, bay - 0.55);
-      p.box(aqua, back - 0.36, deck + 0.71, mid, 0.6, 0.1, bay - 0.47);
+    const access = cutaway && (brt ? i % 3 !== 1 : i === 0 || i === bays - 1);
+    if (access) {
+      const { steps, width } = accessLayout(brt);
+      for (let j = 0; j < steps; j++) {
+        const h = deck * (1 - j / steps);
+        const x = halfWidth + 0.155 + j * 0.31;
+        p.box(0x859bb0, x, h / 2, mid, 0.31, h, width);
+        p.box(yellow, x + 0.12, h + 0.008, mid, 0.06, 0.016, width);
+        for (const side of [-1, 1]) {
+          p.box(steel, x, h + 0.43, mid + (side * width) / 2, 0.06, 0.86, 0.06);
+          p.box(blue, x, h + 0.88, mid + (side * width) / 2, 0.33, 0.08, 0.08);
+        }
+      }
+      p.box(blue, back, roof - 0.43, mid, 0.15, 0.35, width);
+      p.box(0x62ffe1, back, roof - 0.43, mid, 0.18, 0.085, width * 0.58);
+    } else {
+      // Frosted back panels, sight stripe, bench and boarding gates.
+      canopy.box(
+        i % 2 ? 0x8ecbe1 : 0xa9ddee,
+        back,
+        deck + h * 0.47,
+        mid,
+        0.075,
+        h * 0.86,
+        bay - 0.09,
+      );
+      p.box(white, back, deck + 1.28, mid, 0.1, 0.16, bay);
+      p.box(blue, back, deck + 0.4, mid, 0.12, 0.67, bay);
+      if (i % 2 === 0) {
+        p.box(navy, back - 0.35, deck + 0.36, mid, 0.49, 0.62, bay - 0.55);
+        p.box(aqua, back - 0.36, deck + 0.71, mid, 0.6, 0.1, bay - 0.47);
+      }
     }
     if (brt && i % 3 !== 1) {
       p.box(0x528faf, front, deck + 0.59, mid, 0.09, 1.14, bay);
