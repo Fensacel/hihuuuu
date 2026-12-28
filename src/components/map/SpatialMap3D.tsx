@@ -29,6 +29,7 @@ import {
   type StopPlacement,
 } from "@/lib/busTelemetry";
 import { selectTrip } from "@/lib/transitGraph";
+import type { RailScene } from "@/lib/railScene";
 import { boardingFrame } from "@/lib/boarding";
 import {
   AdaptiveGraphics,
@@ -40,9 +41,9 @@ import {
   type Graphics,
   type MapOptions,
 } from "@/lib/mapSimulation";
-import { FLEET_CODES_BY_CORRIDOR } from "@/data/mockTjData";
+import { FLEET_CODES_BY_CORRIDOR, TJ_HUBS } from "@/data/mockTjData";
 import { OPERATIONAL_STATUS_META } from "@/lib/crewStatusStore";
-import { isThreadDanger } from "@/lib/hypeEngine";
+import { dangerBoundary, isThreadDanger } from "@/lib/hypeEngine";
 import { interpolateAngle, samplePolylineAtDistance } from "@/lib/geoPolyline";
 import {
   hasLiveFix,
@@ -100,6 +101,8 @@ interface SpatialMap3DProps {
   snapState: SnapState;
   liveGpsOverride: LiveGpsOverride | null;
   focusRequest: {
+    preview?: RailScene;
+    routeId?: string;
     coord: LngLat;
     zoom?: number;
     seq: number;
@@ -171,22 +174,25 @@ function createIncidentMarkerElement(thread: SocialThread): HTMLButtonElement {
       "group relative flex flex-col items-center cursor-pointer select-none hover:scale-105 transition";
     el.style.zIndex = "40";
 
-    const stopShort = (thread.stopName ?? "Demo / Kerusuhan").toUpperCase();
+    const stopShort = (thread.stopName ?? "Bahaya").toUpperCase();
     el.innerHTML = `
       <div class="relative flex items-center justify-center">
-        <span class="animate-ping absolute inline-flex h-11 w-11 rounded-full bg-red-600/45"></span>
+        <span class="motion-safe:animate-ping absolute inline-flex h-11 w-11 rounded-full bg-red-600/45"></span>
         <span class="relative inline-flex items-center justify-center w-9 h-9 rounded-full bg-red-600/15 border border-red-500/60 shadow-[0_6px_22px_rgba(220,38,38,0.48)]">
-          <svg width="28" height="28" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-            <path d="M14 2.5L26 23.5H2L14 2.5Z" fill="#FACC15" stroke="#DC2626" stroke-width="2.4" stroke-linejoin="round"/>
-            <path d="M14 10V16.2" stroke="#18181B" stroke-width="2.6" stroke-linecap="round"/>
-            <circle cx="14" cy="20" r="1.5" fill="#18181B"/>
+          <svg width="36" height="36" viewBox="0 0 28 28" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <path d="M14 2.5L26 23.5H2L14 2.5Z" fill="#DC2626" stroke="#FFFFFF" stroke-width="2.4" stroke-linejoin="round"/>
+            <path d="M14 10V16.2" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round"/>
+            <circle cx="14" cy="20" r="1.5" fill="#FFFFFF"/>
           </svg>
         </span>
       </div>
       <div class="mt-0.5 flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#DC2626] text-white border border-white/90 shadow-[0_6px_18px_rgba(220,38,38,0.5)]">
-        <span class="font-mono text-[9px] font-extrabold tracking-wide whitespace-nowrap">DANGER · K${thread.corridorCode} · ${stopShort}</span>
+        <span class="font-mono text-[9px] font-extrabold tracking-wide whitespace-nowrap"></span>
       </div>
     `;
+    const label = `DANGER · K${thread.corridorCode} · ${stopShort}`;
+    el.lastElementChild!.firstElementChild!.textContent = label;
+    el.setAttribute("aria-label", label);
     return el;
   }
 
@@ -200,8 +206,9 @@ function createIncidentMarkerElement(thread: SocialThread): HTMLButtonElement {
       <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#F58220] opacity-90"></span>
       <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#F58220]"></span>
     </span>
-    <span class="font-mono text-[9px] font-bold tracking-tight whitespace-nowrap">${label}</span>
+    <span class="font-mono text-[9px] font-bold tracking-tight whitespace-nowrap"></span>
   `;
+  el.lastElementChild!.textContent = label;
   return el;
 }
 
@@ -258,6 +265,8 @@ export function SpatialMap3D({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const isMapLoadedRef = useRef(false);
   const [mapLoaded, setMapLoaded] = useState(false);
+  const railRef = useRef<RailScene | undefined>(undefined);
+  const [railName, setRailName] = useState("");
   const lastBusClickTsRef = useRef(0);
   const flyToUntilRef = useRef(0);
 
@@ -534,6 +543,7 @@ export function SpatialMap3D({
     map.on("rotate", updateBusRotationsForMapBearing);
 
     map.on("dragstart", () => {
+      if (railRef.current?.ride) railRef.current.ride.follow = false;
       if (autoFollowRef.current) {
         autoFollowRef.current = false;
         setAutoFollow(false);
@@ -747,6 +757,21 @@ export function SpatialMap3D({
           },
         });
 
+        map.addSource("danger-zones", {
+          type: "geojson", data: { type: "FeatureCollection", features: [] },
+        });
+        map.addLayer({
+          id: "danger-fill", type: "fill", source: "danger-zones",
+          paint: { "fill-color": "#DC2626", "fill-opacity": 0.13 },
+        });
+        map.addLayer({
+          id: "danger-outline", type: "line", source: "danger-zones",
+          paint: { "line-color": "#DC2626", "line-dasharray": [3, 2], "line-width": 2 },
+        });
+
+        map.addSource("krl-stations", {
+          type: "geojson", data: { type: "FeatureCollection", features: [] },
+        });
         // Multi-leg itinerary sources (Leg 1 solid, Leg 2/3 dashed)
         map.addSource("tj-itinerary-leg1", {
           type: "geojson",
@@ -802,12 +827,31 @@ export function SpatialMap3D({
             "line-opacity": 1,
           },
         });
+        map.addLayer({
+          id: "krl-stations", type: "circle", source: "krl-stations",
+          paint: {
+            "circle-color": "#ffffff", "circle-stroke-color": ["get", "color"],
+            "circle-stroke-width": 2,
+            "circle-radius": ["interpolate", ["linear"], ["zoom"], 9, 2, 14, 5],
+          },
+        });
+        if (map.getStyle().glyphs) map.addLayer({
+          id: "krl-station-names", type: "symbol", source: "krl-stations", minzoom: 11,
+          layout: {
+            "text-field": ["get", "name"], "text-size": 12,
+            "text-anchor": "top", "text-offset": [0, 0.85],
+            "text-font": ["Noto Sans Regular"],
+          },
+          paint: { "text-color": "#142e51", "text-halo-width": 2, "text-halo-color": "#fff" },
+        });
       } catch {
         // Defensive catch if style is mid-transition
       }
 
       // Start single 60fps animation loop
       let lastFix: LiveGpsOverride | null = null;
+      let followedDistance = -1;
+      let followedScene: RailScene | undefined;
       let snapped: ReturnType<typeof snapCoordinateToRoute> | null = null;
       const tick = (now: number) => {
         const interval = now - lastFrame;
@@ -828,7 +872,7 @@ export function SpatialMap3D({
         // Keep the simulation advancing when zoomed out, without doing
         // invisible fleet and DOM work at the screen's full refresh rate.
         const minimumInterval =
-          !shouldShowBuses && !busMarkersRef.current.size
+          !railRef.current?.ride && !shouldShowBuses && !busMarkersRef.current.size
             ? 80
             : quality.level === "hemat"
               ? 32
@@ -855,13 +899,31 @@ export function SpatialMap3D({
         const gpsOverride = liveGpsOverrideRef.current;
 
         const tilted = map.getPitch() > 10;
+        const preview = railRef.current;
+        const frame = preview?.ride?.unavailable ? undefined : preview?.frame(Date.now());
+        const ride = preview?.ride;
+        if (preview && frame && ride?.follow && tilted && zoom >= 15.5 && !map.isMoving() &&
+            (followedScene !== preview || followedDistance !== frame.distance)) {
+          const target = preview.camera(frame.distance);
+          if (!reduceMotion.matches || followedScene !== preview ||
+              Math.abs(followedDistance-frame.distance) > 60) {
+            map.easeTo({
+              center: target.coordinate, bearing: target.bearing + 150,
+              offset: trackingOffset(map, conditions.current.snapState), duration: 0,
+            });
+            followedScene = preview;
+            followedDistance = frame.distance;
+          }
+        }
+        const showRail = preview && frame && tilted && zoom >= 15.5 &&
+          preview.near(map.getCenter().toArray(), frame.distance);
         const useModels = shouldShowBuses && zoom >= 14.5 && tilted;
         const browseStops =
           !activeCode &&
           tilted &&
           zoom >= OVERVIEW_STOP_ZOOM &&
           nearbyStopsRef.current.length > 0;
-        if ((useModels || browseStops) && !requestedModels) {
+        if ((useModels || browseStops || showRail) && !requestedModels) {
           requestedModels = true;
           import("./busFleetLayer")
             .then(({ attachFleetLayer }) => {
@@ -872,6 +934,7 @@ export function SpatialMap3D({
             });
         }
         fleetLayer?.begin();
+        if (showRail && fleetLayer) fleetLayer.addRail(preview, frame);
         const environment = conditions.current;
         fleetLayer?.conditions(
           environment.hour,
@@ -1526,12 +1589,20 @@ export function SpatialMap3D({
     for (const m of incidentMarkersRef.current) m.remove();
     incidentMarkersRef.current = [];
 
-    const activeIncidents = threads.filter(
-      (t) => t.category === "incident" && t.status === "active" && t.coordinate,
-    );
+    const activeIncidents = threads.flatMap((t) => {
+      if (t.archived || t.category !== "incident" || t.status !== "active") return [];
+      const coordinate = t.coordinate ?? (t.hubId && TJ_HUBS[t.hubId]?.coordinate);
+      return coordinate ? [{ ...t, coordinate }] : [];
+    });
+    map.getSource<maplibregl.GeoJSONSource>("danger-zones")?.setData({
+      type: "FeatureCollection",
+      features: activeIncidents.filter(isThreadDanger).map((t) => ({
+        type: "Feature", properties: {},
+        geometry: { type: "Polygon", coordinates: [dangerBoundary(t.coordinate)] },
+      })),
+    });
 
     for (const inc of activeIncidents) {
-      if (!inc.coordinate) continue;
       const el = createIncidentMarkerElement(inc);
       el.addEventListener("click", (ev) => {
         ev.stopPropagation();
@@ -1570,6 +1641,14 @@ export function SpatialMap3D({
             activeItinerary.endWalk,
           ]
         : [];
+      map.getSource<maplibregl.GeoJSONSource>("krl-stations")?.setData({
+        type: "FeatureCollection",
+        features: activeItinerary?.legs.flatMap((leg) =>
+          leg.railStops?.map((stop, i) => ({
+            type: "Feature" as const, properties: {name: leg.stopNames[i], color: leg.color},
+            geometry: {type: "Point" as const, coordinates: leg.coordinates[stop.index]},
+          })) ?? []) ?? [],
+      });
       walkSource?.setData({
         type: "FeatureCollection",
         features: walks.flatMap((walk) =>
@@ -1671,7 +1750,7 @@ export function SpatialMap3D({
       }
 
       // Fit bounds with dynamic mobile bottom-sheet padding & desktop left-panel padding
-      if (allCoords.length >= 2) {
+      if (allCoords.length >= 2 && !(focusRequest?.preview && focusRequest.routeId === activeItinerary.id)) {
         const bounds = new maplibregl.LngLatBounds(allCoords[0], allCoords[0]);
         for (const c of allCoords) bounds.extend(c);
 
@@ -1701,19 +1780,47 @@ export function SpatialMap3D({
     } catch {
       // ignore
     }
-  }, [mapLoaded, activeItinerary, snapState]);
+  }, [mapLoaded, activeItinerary, snapState, focusRequest?.preview]);
 
   // Handle explicit focus requests (e.g. clicking "Lihat Peta" on IncidentBanner)
+  const appliedFocus = useRef<SpatialMap3DProps["focusRequest"]>(null);
+  useEffect(() => {
+    const preview = activeItinerary && focusRequest?.routeId === activeItinerary.id
+      ? focusRequest.preview : undefined;
+    railRef.current = preview;
+    setRailName(preview?.name ?? "");
+  }, [focusRequest, activeItinerary]);
+
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !isMapLoadedRef.current || !focusRequest) return;
+    if (!mapLoaded || !map) return;
+    if (map.getLayer("tj-3d-buildings"))
+      map.setLayoutProperty("tj-3d-buildings", "visibility", show3DBuildings && !railName ? "visible" : "none");
+    for (const marker of itineraryMarkersRef.current)
+      marker.getElement().style.visibility = railName ? "hidden" : "";
+  }, [mapLoaded, railName, show3DBuildings, activeItinerary, snapState]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapLoaded || !focusRequest || appliedFocus.current === focusRequest) return;
+    const preview = focusRequest.preview;
+    if (preview && focusRequest.routeId !== activeItinerary?.id) return;
+    if (preview && !show3DBuildings) {
+      setShow3DBuildings(true);
+      return;
+    }
+    appliedFocus.current = focusRequest;
+    const camera = preview?.ride ? preview.camera(preview.frame(Date.now()).distance) : undefined;
     map.flyTo({
-      center: focusRequest.coord,
+      center: camera?.coordinate ?? focusRequest.coord,
+      offset: trackingOffset(map, snapState),
       zoom: focusRequest.zoom ?? 15.2,
-      pitch: show3DBuildings ? 55 : 0,
-      duration: 850,
+      bearing: camera ? camera.bearing + 150 :
+        preview ? preview.focus.bearing + (preview.end ? 30 : -150) : map.getBearing(),
+      pitch: preview ? 58 : show3DBuildings ? 55 : 0,
+      duration: camera && map.getZoom() >= 18 ? 0 : 850,
     });
-  }, [focusRequest]);
+  }, [focusRequest, mapLoaded, show3DBuildings]);
 
   // Immediate telemetry push when selectedBusId changes or recenterBusSeq increments
   useEffect(() => {
@@ -1840,8 +1947,8 @@ export function SpatialMap3D({
           >
             <Layers className="w-3.5 h-3.5" />
             <span>
-              Rute Transit (
-              {activeItinerary.legs.map((l) => l.corridorCode).join(" → ")})
+              {railName ? "Simulasi KRL · " + railName :
+                "Rute Transit (" + activeItinerary.legs.map((l) => l.corridorCode).join(" → ") + ")"}
             </span>
             <X className="w-3.5 h-3.5 text-zinc-400" />
           </button>

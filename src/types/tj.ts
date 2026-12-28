@@ -5,7 +5,8 @@ export type ServiceType =
   | "Transjabodetabek"
   | "Non-BRT"
   | "Mikrotrans"
-  | "AMARI 24J";
+  | "AMARI 24J"
+  | "KRL";
 
 export type CorridorStatus = "smooth" | "crowded" | "disrupted";
 
@@ -37,6 +38,7 @@ export interface TjStop {
   platformId?: string;
   headsign?: string;
   shapeIndex?: number;
+  minutesToNext?: number;
   approximate?: boolean;
   transferTo?: string[];
   noPickup?: boolean;
@@ -272,6 +274,7 @@ export interface TransitTransferPoint {
 }
 
 export interface TransitLeg {
+  railStops?: { id: string; index: number }[];
   variant?: string;
   approximate?: boolean;
   corridorCode: string;

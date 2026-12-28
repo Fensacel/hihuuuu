@@ -230,7 +230,7 @@ function AdminDashboardContent() {
         targetUid: "ALL",
         type: "danger_alert",
         corridorCode: thread.corridorCode,
-        title: `DANGER · Demo / Kerusuhan di Koridor ${thread.corridorCode}${thread.stopName ? ` (${thread.stopName})` : ""}`,
+        title: `DANGER · Bahaya di Koridor ${thread.corridorCode}${thread.stopName ? ` (${thread.stopName})` : ""}`,
         body: `Command Center mengaktifkan peringatan DANGER untuk "${thread.title}". Harap hindari area ini.`,
         threadId: thread.id,
         hubId: thread.hubId,
@@ -241,7 +241,7 @@ function AdminDashboardContent() {
     commitThreads(
       next,
       nextDanger
-        ? `Status DANGER (Demo/Kerusuhan) diaktifkan di Peta 3D & Notifikasi untuk K${thread.corridorCode}.`
+        ? `Status DANGER diaktifkan di Peta 3D & Notifikasi untuk K${thread.corridorCode}.`
         : `Status DANGER pada K${thread.corridorCode} dinonaktifkan.`
     );
   };
@@ -831,7 +831,7 @@ function AdminDashboardContent() {
                                       : "bg-[#FEF2F2] border border-red-200 text-[#B91C1C] hover:bg-red-100"
                                   }`}
                                 >
-                                  <AlertTriangle className="w-3.5 h-3.5 text-[#DC2626] fill-[#FACC15]" />
+                                  <AlertTriangle className="w-3.5 h-3.5 text-white fill-[#DC2626]" />
                                   <span>
                                     {isThreadDanger(thread)
                                       ? "DANGER Aktif"

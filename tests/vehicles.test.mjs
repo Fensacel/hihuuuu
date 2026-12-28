@@ -13,6 +13,24 @@ registerHooks({
   },
 });
 const { TJ_VEHICLES } = await import("../src/lib/weave3d/gameConfig.ts");
+const { commuterCar, stationSection, railSection } = await import("../src/lib/vehicles/krlTrain.ts");
+test("KRL coaches clear both platforms and meet the railhead", () => {
+  const bed = railSection();
+  const height = new Box3().setFromObject(bed).max.y;
+  for (const cab of [true,false]) {
+    const car = commuterCar(cab);
+    const bounds = new Box3().setFromObject(car);
+    assert.ok(Math.abs(bounds.min.y - height) < 0.03);
+    assert.ok(bounds.max.x + 2.06 < 3.85);
+    assert.ok(bounds.max.z - bounds.min.z < 20.05);
+    assert.ok(car.geometry.getAttribute("color"));
+  }
+  for (const open of [true,false]) {
+    const platform = stationSection(open);
+    const p = platform.geometry.attributes.position;
+    for (let i=0; i<p.count; i++) assert.ok(Math.abs(p.getX(i))>3.59);
+  }
+});
 const { createShelter } = await import("../src/lib/vehicles/tjShelter.ts");
 test("both shelter types are grounded and fit beside the bus lane", () => {
   for (const brt of [true, false]) {

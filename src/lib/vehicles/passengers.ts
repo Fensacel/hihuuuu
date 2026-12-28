@@ -55,6 +55,20 @@ function limb(leg: boolean) {
   return p.merge();
 }
 
+export function railPassengers() {
+  const group = new Parts();
+  for (const [i, x, z] of [[2, 5.1, -1.7], [1, -5.8, 1.6], [4, 5.47, -0.66]]) {
+    const person = new Parts();
+    person.pieces.push(commuter(i));
+    for (const side of [-1,1]) {
+      person.pieces.push(limb(true).translate(side * 0.115, 0.8, 0));
+      person.pieces.push(limb(false).translate(side * 0.27, 1.29, 0));
+    }
+    group.pieces.push(person.merge().rotateY(Math.sign(x)*1.57).translate(x, 1.23, z));
+  }
+  return new THREE.Mesh(group.merge(), new THREE.MeshStandardMaterial({ vertexColors: true }));
+}
+
 // A single static cabin mesh per model and occupancy level. Side-facing
 // seats leave the centre aisle and the sliding door openings clear.
 export function createCabin(

@@ -1,24 +1,42 @@
 import type {
   CorridorStatus,
   FollowUpStatus,
+  LngLat,
   SocialThread,
   TjCorridor,
 } from "@/types/tj";
 
+export const DANGER_RADIUS_METERS = 450;
+
+// Draw the planning buffer, not a measurement of the actual affected area.
+export function dangerBoundary([lng, lat]: LngLat): LngLat[] {
+  const radius = DANGER_RADIUS_METERS / 6371000 * 180 / Math.PI;
+  const scale = Math.cos(lat * Math.PI / 180);
+  const ring: LngLat[] = Array.from({ length: 48 }, (_, i) => {
+    const angle = i * Math.PI / 24;
+    return [lng + radius * Math.cos(angle) / scale, lat + radius * Math.sin(angle)];
+  });
+  return [...ring, ring[0]];
+}
+
 export const DANGER_KEYWORDS_REGEX =
-  /\b(demo|demonstrasi|unjuk\s*rasa|aksi\s*massa|kerusuhan|rusuh|ricuh|bentrok|bentrokan|blokade|gas\s*air\s*mata|anarkis|chaos|tawuran|darurat|danger)\b/i;
+  /\b(demo(?!\s+(?:gps|aplikasi))|demonstrasi|unjuk\s*rasa|aksi\s*massa|kerusuhan|rusuh|ricuh|bentrok|bentrokan|blokade|gas\s*air\s*mata|anarkis|chaos|tawuran|darurat|danger|banjir|kebakaran|terbakar|ledakan|longsor|pohon\s+tumbang|kecelakaan|tabrakan|anjlok|gempa|evakuasi|jalan\s+ambles|kabel\s+putus)\b/i;
 
 export function isDangerText(text: string): boolean {
-  return DANGER_KEYWORDS_REGEX.test(text);
+  // Don't turn common denials or all-clear messages into new emergency alerts.
+  return text.split(/[.!?,;\n]|\b(?:tapi|namun|tetapi)\b/i).some((part) =>
+    DANGER_KEYWORDS_REGEX.test(part) &&
+    !/\b(?:tidak ada|tak ada|nggak ada|gak ada|bukan|bebas dari|sudah surut|sudah padam|sudah selesai|telah berakhir|simulasi|latihan)\b/i.test(part)
+  );
 }
 
 /**
  * Returns true if the thread is flagged or auto-detected as a DANGER event
- * (Demo / Unjuk Rasa / Kerusuhan / Blokade) regardless of resolved status.
+ * Explicit severity includes moderation decisions. Infer only for legacy reports.
  */
 export function isThreadDangerTag(thread: SocialThread): boolean {
   if (thread.category !== "incident") return false;
-  if (thread.severity === "danger") return true;
+  if (thread.severity) return thread.severity === "danger";
   return isDangerText(`${thread.title} ${thread.content}`);
 }
 
@@ -26,7 +44,7 @@ export function isThreadDangerTag(thread: SocialThread): boolean {
  * Returns true only for currently ACTIVE (unresolved & non-archived) DANGER events.
  */
 export function isThreadDanger(thread: SocialThread): boolean {
-  if (thread.archived || thread.status === "resolved") return false;
+  if (thread.archived || thread.status !== "active") return false;
   return isThreadDangerTag(thread);
 }
 
@@ -61,7 +79,7 @@ export function isThreadHype(thread: SocialThread): boolean {
  */
 export function getEscalatedIncidents(threads: SocialThread[]): SocialThread[] {
   return threads
-    .filter((t) => t.category === "incident" && t.status === "active")
+    .filter((t) => !t.archived && t.category === "incident" && t.status === "active")
     .sort((a, b) => computeHypeScore(b) - computeHypeScore(a));
 }
 
@@ -93,6 +111,7 @@ export function computeCorridorEffectiveStatus(
   const hasActiveIncident = threads.some(
     (t) =>
       t.category === "incident" &&
+      !t.archived &&
       t.status === "active" &&
       t.corridorCode === corridor.code,
   );

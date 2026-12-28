@@ -14,8 +14,10 @@ export function useThreadFeed(author?: string) {
   const [threads, setThreads] = useState<SocialThread[]>([]);
   const [count, setCount] = useState(50);
   const [more, setMore] = useState(false);
+  const [fresh, setFresh] = useState(false);
   useEffect(() => {
     if (author === "") return;
+    setFresh(false);
     const local = () => setThreads(loadMergedThreads());
     const online = isFirebaseConfigured();
     if (!online) {
@@ -26,6 +28,7 @@ export function useThreadFeed(author?: string) {
     const unsubscribe = subscribeThreadsRealtime(setThreads, {
       count,
       more: setMore,
+      onFreshness: author ? undefined : setFresh,
       author,
     });
     const timer = setInterval(() => {
@@ -39,5 +42,5 @@ export function useThreadFeed(author?: string) {
       unsubscribe();
     };
   }, [count, author]);
-  return { threads, setThreads, more, loadMore: () => setCount((n) => n + 50) };
+  return { threads, setThreads, more, fresh, loadMore: () => setCount((n) => n + 50) };
 }

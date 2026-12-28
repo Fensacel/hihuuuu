@@ -620,12 +620,12 @@ export function NotificationCenter({
               <div
                 className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
                   toastNotif.type === "danger_alert"
-                    ? "bg-[#FACC15] text-[#DC2626]"
+                    ? "bg-red-50 text-[#DC2626]"
                     : "bg-[#F58220] text-white"
                 }`}
               >
                 {toastNotif.type === "danger_alert" ? (
-                  <AlertTriangle className="w-4 h-4 fill-[#FACC15] text-[#DC2626]" />
+                  <AlertTriangle className="w-4 h-4 fill-[#DC2626] text-white" />
                 ) : (
                   <BellRing className="w-4 h-4" />
                 )}
@@ -640,7 +640,7 @@ export function NotificationCenter({
                     }`}
                   >
                     {toastNotif.type === "danger_alert"
-                      ? `DANGER · DEMO / KERUSUHAN · K${toastNotif.corridorCode}`
+                      ? `DANGER · BAHAYA · K${toastNotif.corridorCode}`
                       : `NOTIFIKASI BARU · K${toastNotif.corridorCode}`}
                   </span>
                   <button

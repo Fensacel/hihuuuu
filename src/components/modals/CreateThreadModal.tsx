@@ -52,13 +52,14 @@ export function CreateThreadModal({
   onSubmit,
 }: CreateThreadModalProps) {
   const [category, setCategory] = useState<ThreadCategory>(initialCategory);
-  const [severity, setSeverity] = useState<IncidentSeverity>("normal");
+  const [override, setSeverity] = useState<IncidentSeverity>();
   const [lostFoundType, setLostFoundType] = useState<LostFoundType>("lost");
   const [corridorCode, setCorridorCode] = useState(initialCorridorCode);
   const [selectedStopId, setSelectedStopId] = useState<string>("");
   const [busCode, setBusCode] = useState(initialBusCode);
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
+  const severity = override ?? (isDangerText(`${title}. ${content}`) ? "danger" : "normal");
   const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
   const [imageSizeKb, setImageSizeKb] = useState<number | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -88,7 +89,7 @@ export function CreateThreadModal({
   useEffect(() => {
     if (!open) return;
     setCategory(initialCategory);
-    setSeverity("normal");
+    setSeverity(undefined);
     setLostFoundType("lost");
     setCorridorCode(initialCorridorCode);
     setSelectedStopId("");
@@ -168,9 +169,7 @@ export function CreateThreadModal({
     const chosenStop = corridorStops.find((s) => s.id === selectedStopId);
     const resolvedSeverity: IncidentSeverity | undefined =
       category === "incident"
-        ? severity === "danger" || isDangerText(`${trimmedTitle} ${trimmedContent}`)
-          ? "danger"
-          : "normal"
+        ? severity
         : undefined;
 
     onSubmit({
@@ -233,7 +232,7 @@ export function CreateThreadModal({
                 type="button"
                 onClick={() => {
                   setCategory(c.id);
-                  if (c.id !== "incident") setSeverity("normal");
+                  if (c.id !== "incident") setSeverity(undefined);
                 }}
                 className={`px-3 py-1.5 rounded-full text-xs font-bold transition ${
                   category === c.id
@@ -246,7 +245,7 @@ export function CreateThreadModal({
             ))}
           </div>
 
-          {/* Incident Severity Selector: Normal vs DANGER (Demo / Kerusuhan) */}
+          {/* Incident Severity Selector: Normal vs DANGER */}
           {category === "incident" && (
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -266,25 +265,21 @@ export function CreateThreadModal({
 
               <button
                 type="button"
-                onClick={() => {
-                  setSeverity("danger");
-                  if (!title.trim()) {
-                    setTitle("DANGER: Aksi Demo / Kerusuhan di Jalur TJ");
-                  }
-                }}
+                onClick={() => setSeverity("danger")}
+                aria-pressed={severity === "danger"}
                 className={`rounded-2xl px-3 py-2 text-left border-2 transition flex items-start gap-2 ${
                   severity === "danger"
                     ? "border-[#DC2626] bg-[#FEF2F2] text-[#B91C1C]"
                     : "border-red-200 bg-white text-red-700 hover:border-red-400"
                 }`}
               >
-                <AlertTriangle className="w-4 h-4 text-[#DC2626] fill-[#FACC15] shrink-0 mt-0.5" />
+                <AlertTriangle className="w-4 h-4 text-white fill-[#DC2626] shrink-0 mt-0.5" />
                 <div>
                   <div className="text-[11px] font-extrabold">
-                    DANGER · Demo / Rusuh
+                    DANGER · {override == null && severity === "danger" ? "Otomatis" : "Bahaya"}
                   </div>
                   <div className="text-[10px] text-red-600/80">
-                    Pin segitiga bahaya di peta
+                    Banjir, kebakaran, kecelakaan, aksi massa
                   </div>
                 </div>
               </button>

@@ -154,6 +154,7 @@ function getServiceSpeedKmh(serviceType: ServiceType): number {
 
 function getServiceBias(serviceType: ServiceType): number {
   switch (serviceType) {
+    case "KRL":
     case "BRT Utama":
       return 0;
     case "Transjabodetabek":
@@ -265,7 +266,7 @@ export function buildTransitGraph(corridors: TjCorridor[]): TransitGraph {
           alight: b,
           geometry,
           meters,
-          minutes: Math.max(
+          minutes: a.minutesToNext ?? Math.max(
             1,
             Math.round((meters * 0.06) / getServiceSpeedKmh(c.serviceType)),
           ),

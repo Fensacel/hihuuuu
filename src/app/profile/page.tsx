@@ -323,10 +323,7 @@ function UserProfileContent() {
       status: draft.category === "incident" ? "active" : undefined,
       severity:
         draft.category === "incident"
-          ? draft.severity === "danger" ||
-            isDangerText(`${draft.title} ${draft.content}`)
-            ? "danger"
-            : "normal"
+          ? draft.severity ?? (isDangerText(`${draft.title}. ${draft.content}`) ? "danger" : "normal")
           : undefined,
       lostFoundType:
         draft.category === "lost_found"

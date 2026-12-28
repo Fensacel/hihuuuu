@@ -92,7 +92,7 @@ export function SocialFeedView({
     });
 
     return [...filtered].sort((a, b) => {
-      // Always prioritize active DANGER (demo / kerusuhan) alerts at the top of active feed
+      // Always prioritize active DANGER alerts at the top of active feed
       if (feedScope === "active") {
         const aDanger = isThreadDanger(a) ? 1 : 0;
         const bDanger = isThreadDanger(b) ? 1 : 0;
@@ -127,13 +127,13 @@ export function SocialFeedView({
         <div className="rounded-2xl bg-[#FEF2F2] border-2 border-[#DC2626] p-3 space-y-2 shadow-xs">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#B91C1C]">
-              <AlertTriangle className="w-4 h-4 text-[#DC2626] fill-[#FACC15] shrink-0" />
+              <AlertTriangle className="w-4 h-4 text-white fill-[#DC2626] shrink-0" />
               <span>
                 PERINGATAN DANGER AKTIF ({activeDangerThreads.length})
               </span>
             </span>
             <span className="font-mono text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#DC2626] text-white">
-              DEMO / KERUSUHAN
+              BAHAYA
             </span>
           </div>
           <p className="text-[11px] text-red-800 leading-snug">
@@ -143,7 +143,7 @@ export function SocialFeedView({
                 new Set(activeDangerThreads.map((t) => `K${t.corridorCode}`))
               ).join(", ")}
             </strong>{" "}
-            dilaporkan mengalami aksi massa/kerusuhan. Gunakan TJari Rute untuk memutar menjauhi area terdampak.
+            memiliki laporan bahaya dari pengguna. Cek arahan petugas dan cari jalur lain di TJari Rute.
           </p>
         </div>
       )}

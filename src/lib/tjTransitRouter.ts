@@ -9,7 +9,7 @@ import type {
 } from "@/types/tj";
 import { TJ_HUBS } from "@/data/mockTjData";
 import { haversineMeters } from "@/lib/geoPolyline";
-import { isThreadDanger } from "@/lib/hypeEngine";
+import { DANGER_RADIUS_METERS, isThreadDanger } from "@/lib/hypeEngine";
 import {
   buildTransitGraph,
   MAX_WALK,
@@ -50,11 +50,12 @@ function incidentsFor(
     .map((t) => {
       const danger = isThreadDanger(t);
       const location =
-        t.stopName ?? (t.hubId ? TJ_HUBS[t.hubId].shortName : "Jalur TJ");
+        t.stopName ?? (t.hubId && TJ_HUBS[t.hubId]?.shortName) ?? "Jalur TJ";
       // Use the actual station location if a legacy report carries a stale hub coordinate.
       const coordinate =
-        (t.hubId && stations.get(t.hubId)?.coordinate) || t.coordinate;
-      const radius = danger ? 450 : 300;
+        (danger && t.coordinate) || (t.hubId && stations.get(t.hubId)?.coordinate) ||
+        t.coordinate || (t.hubId && TJ_HUBS[t.hubId]?.coordinate);
+      const radius = danger ? DANGER_RADIUS_METERS : 300;
       const atEndpoint = [origin, destination].some(
         (s) =>
           (t.hubId && s.hubId === t.hubId) ||
@@ -97,10 +98,15 @@ function incidentsFor(
       if (!t.hubId && t.corridorCode !== edge.corridor.code && !t.danger)
         return false;
       const p = t.coordinate;
-      if (!p)
+      if (!p) {
+        if (t.danger && edge.corridor.code === t.corridorCode) return true;
         return t.stopName
           ? [edge.board.name, edge.alight.name].includes(t.stopName)
           : edge.corridor.code === t.corridorCode;
+      }
+      if (t.danger && [edge.board, edge.alight].some(
+        (s) => haversineMeters(s.coordinate, p) <= t.radius
+      )) return true;
       return edge.geometry.some(
         (pt, i, arr) => i > 0 && nearSegment(p, arr[i - 1], pt, t.radius),
       );
@@ -139,17 +145,18 @@ function encounteredOn(result: Result, hits: IncidentLookup) {
   return new Set(reports);
 }
 
-function incidentPenalty(reports: ReturnType<IncidentLookup>) {
-  const relevant = reports.filter((t) => !t.atEndpoint);
-  if (relevant.some((t) => t.danger)) return 180;
-  return relevant.length ? 60 : 0;
+type Policy = "baseline" | "danger" | "avoid";
+
+function incidentPenalty(reports: ReturnType<IncidentLookup>, policy: Policy) {
+  if (reports.some((t) => t.danger)) return Infinity;
+  return policy === "avoid" && reports.some((t) => !t.atEndpoint) ? 60 : 0;
 }
 
 function search(
   origin: Station,
   destination: Station,
   hits: IncidentLookup,
-  avoid: boolean,
+  policy: Policy,
   maxTransfers: number,
 ): Result | null {
   const queue = new MinHeap<Arrival>();
@@ -173,11 +180,12 @@ function search(
     let cost =
       (previous?.cost ?? 0) + edge.minutes + edge.bias + modePenalty + extra;
     if (edge.variant && previous?.edge.next !== edge) cost += 10;
-    if (avoid) {
+    if (policy !== "baseline") {
       const penalty = incidentPenalty(
         walk ? [...hits(walk), ...hits(edge)] : hits(edge),
+        policy,
       );
-      cost += penalty || (edge.corridor.status === "crowded" ? 2.5 : 0);
+      cost += penalty || (policy === "avoid" && edge.corridor.status === "crowded" ? 2.5 : 0);
     }
     const id = key(edge, transfers);
     if (cost >= best || cost >= (costs.get(id) ?? Infinity)) return;
@@ -197,7 +205,13 @@ function search(
     for (const target of [node, ...node.nearby]) {
       if (target === destination) continue;
       for (const edge of target.departures) {
-        if (prev && edge.corridor.code === prev.edge.corridor.code) continue;
+        if (prev && edge.corridor.code === prev.edge.corridor.code) {
+          // JIS and Pasar Senen have asymmetric service. A change of train
+          // in the opposite direction is a transfer, never a through ride.
+          if (edge.corridor.serviceType !== "KRL" ||
+              edge.headsign === prev.edge.headsign ||
+              edge === prev.edge.next) continue;
+        }
         const walk =
           target === node
             ? undefined
@@ -231,7 +245,7 @@ function search(
         const total =
           current.cost +
           walkTime(walk) +
-          (avoid && walk ? incidentPenalty(hits(walk)) : 0);
+          (policy !== "baseline" && walk ? incidentPenalty(hits(walk), policy) : 0);
         if (total < best) {
           best = total;
           winner = current;
@@ -299,6 +313,7 @@ function describe(
         durationMinutes: 0,
         distanceKm: 0,
         coordinates: [edge.geometry[0]],
+        railStops: c.serviceType === "KRL" ? [{ id: edge.board.id.slice(4), index: 0 }] : undefined,
         isCrowded: c.status === "crowded",
       });
     }
@@ -312,6 +327,7 @@ function describe(
     leg.durationMinutes += edge.minutes;
     leg.distanceKm += edge.meters / 1000;
     leg.coordinates.push(...edge.geometry.slice(1));
+    leg.railStops?.push({ id: edge.alight.id.slice(4), index: leg.coordinates.length - 1 });
   }
   for (const leg of legs)
     leg.distanceKm = Math.round(leg.distanceKm * 100) / 100;
@@ -321,6 +337,7 @@ function describe(
   );
   const allMikro = legs.every((l) => l.serviceType === "Mikrotrans");
   const allBrt = legs.every((l) => l.serviceType === "BRT Utama");
+  const hasRail = legs.some((l) => l.serviceType === "KRL");
   return {
     id: [
       origin.id,
@@ -338,7 +355,11 @@ function describe(
     transferCount: transfers.length,
     totalDurationMinutes: result.minutes,
     totalDistanceKm: Math.round(meters / 100) / 10,
-    fareLabel: allMikro
+    fareLabel: hasRail
+      ? legs.every((l) => l.serviceType === "KRL")
+        ? "Tarif KRL sesuai jarak"
+        : "Tarif TJ dan KRL terpisah"
+      : allMikro
       ? "Rp0 (Gratis Mikrotrans JakLingko)"
       : allBrt
         ? "Rp3.500 (Integrasi BRT)"
@@ -349,32 +370,43 @@ function describe(
   };
 }
 
-export function findBestTjRoute(
+export function planTransitJourney(
   corridors: TjCorridor[],
   threads: SocialThread[],
   originStopId: string,
   destinationStopId: string,
   avoidIncidents = true,
-): TransitItinerary | null {
+): { itinerary: TransitItinerary | null; blockedBy: string[] } {
+  const empty = { itinerary: null, blockedBy: [] };
   if (!originStopId || !destinationStopId || originStopId === destinationStopId)
-    return null;
+    return empty;
   const { stations } = buildTransitGraph(corridors);
   const origin = stations.get(originStopId),
     destination = stations.get(destinationStopId);
-  if (!origin || !destination) return null;
+  if (!origin || !destination) return empty;
   const hits = incidentsFor(threads, origin, destination, stations);
   const normal =
-    search(origin, destination, hits, false, 2) ??
-    search(origin, destination, hits, false, 3);
-  if (!normal) return null;
+    search(origin, destination, hits, "baseline", 2) ??
+    search(origin, destination, hits, "baseline", 3);
+  if (!normal) return empty;
+  const reports = [...encounteredOn(normal, hits)];
+  const dangers = reports.filter((t) => t.danger);
   const affected =
-    [...encounteredOn(normal, hits)].some((t) => !t.atEndpoint) ||
+    reports.some((t) => !t.atEndpoint) ||
     normal.steps.some((s) => s.edge.corridor.status === "crowded");
   const result =
-    avoidIncidents && affected
-      ? (search(origin, destination, hits, true, 3) ?? normal)
+    dangers.length || (avoidIncidents && affected)
+      ? search(origin, destination, hits, avoidIncidents ? "avoid" : "danger", 3)
       : normal;
-  return describe(result, origin, destination, hits, normal);
+  if (!result) return {
+    itinerary: null,
+    blockedBy: [...new Set(dangers.map((t) => t.label))],
+  };
+  return { itinerary: describe(result, origin, destination, hits, normal), blockedBy: [] };
+}
+
+export function findBestTjRoute(...args: Parameters<typeof planTransitJourney>) {
+  return planTransitJourney(...args).itinerary;
 }
 
 export function getSuggestedDetourPair(

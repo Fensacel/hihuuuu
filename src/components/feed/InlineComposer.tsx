@@ -44,13 +44,14 @@ export function InlineComposer({
 }: InlineComposerProps) {
   const [expanded, setExpanded] = useState(false);
   const [category, setCategory] = useState<ThreadCategory>("incident");
-  const [severity, setSeverity] = useState<IncidentSeverity>("normal");
+  const [override, setSeverity] = useState<IncidentSeverity>();
   const [lostFoundType, setLostFoundType] = useState<LostFoundType>("lost");
   const [corridorCode, setCorridorCode] = useState("1");
   const [stopId, setStopId] = useState("");
   const corridor = corridors.find((c) => c.code === corridorCode);
   const stops = corridor ? allStops(corridor) : [];
   const [content, setContent] = useState("");
+  const severity = override ?? (isDangerText(content) ? "danger" : "normal");
   const [imageUrl, setImageUrl] = useState<string | undefined>(undefined);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
@@ -80,9 +81,7 @@ export function InlineComposer({
       trimmed.length > 64 ? `${trimmed.slice(0, 61).trim()}...` : trimmed;
     const resolvedSeverity: IncidentSeverity | undefined =
       category === "incident"
-        ? severity === "danger" || isDangerText(trimmed)
-          ? "danger"
-          : "normal"
+        ? severity
         : undefined;
     const chosen =
       category === "incident" ? stops.find((s) => s.id === stopId) : undefined;
@@ -100,7 +99,7 @@ export function InlineComposer({
     });
     setContent("");
     setStopId("");
-    setSeverity("normal");
+    setSeverity(undefined);
     setImageUrl(undefined);
     setPhotoError(null);
     setExpanded(false);
@@ -192,8 +191,9 @@ export function InlineComposer({
       {category === "incident" && (
         <button
           type="button"
+          aria-pressed={severity === "danger"}
           onClick={() =>
-            setSeverity((prev) => (prev === "danger" ? "normal" : "danger"))
+            setSeverity(severity === "danger" ? "normal" : "danger")
           }
           className={`w-full rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold border flex items-center justify-between gap-2 transition ${
             severity === "danger"
@@ -202,11 +202,11 @@ export function InlineComposer({
           }`}
         >
           <span className="inline-flex items-center gap-1.5">
-            <AlertTriangle className="w-3.5 h-3.5 text-[#DC2626] fill-[#FACC15]" />
-            <span>Tandai DANGER (Demo / Kerusuhan / Blokade)</span>
+            <AlertTriangle className="w-3.5 h-3.5 text-white fill-[#DC2626]" />
+            <span>Tandai DANGER · Kejadian berbahaya</span>
           </span>
           <span className="font-mono text-[10px]">
-            {severity === "danger" ? "AKTIF" : "OFF"}
+            {severity === "danger" ? (override ? "AKTIF" : "OTOMATIS") : "OFF"}
           </span>
         </button>
       )}

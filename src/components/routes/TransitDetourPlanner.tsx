@@ -15,6 +15,7 @@ import {
   Search,
   ShieldAlert,
   Ticket,
+  TrainFront,
   X,
 } from "lucide-react";
 import type {
@@ -24,8 +25,21 @@ import type {
   TransitStopOption,
 } from "@/types/tj";
 import { buildTransitStopCatalog } from "@/lib/tjTransitRouter";
+import type { PlannerMode } from "@/lib/krl";
+import railData from "@/data/krl.json";
+import { DANGER_RADIUS_METERS } from "@/lib/hypeEngine";
+import { RailDepartures } from "./RailDepartures";
+import type { RailFocus } from "@/lib/railScene";
+
+function formatFeedDate(day: string) {
+  return [day.slice(6), day.slice(4, 6), day.slice(0, 4)].join("/");
+}
 
 interface TransitDetourPlannerProps {
+  mode: PlannerMode;
+  onMode: (mode: PlannerMode) => void;
+  blockedBy: string[];
+  reportsFresh: boolean;
   corridors: TjCorridor[];
   originHubId: string;
   destinationHubId: string;
@@ -36,6 +50,7 @@ interface TransitDetourPlannerProps {
   onSwap: () => void;
   onToggleAvoidIncidents: (value: boolean) => void;
   onFocusPoint?: (coord: LngLat) => void;
+  onRailFocus: (focus: RailFocus) => void;
   onClose: () => void;
 }
 
@@ -87,7 +102,7 @@ function StopSearchPicker({
   }, [open]);
 
   const filteredStops = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = query.trim().toLowerCase().replace(/^stasiun\s+/, "");
     if (!q) {
       // Show popular hubs + major BRT interchanges first (top 30) so 1-tap selection is fast
       return stops.slice(0, 35);
@@ -100,7 +115,7 @@ function StopSearchPicker({
 
     for (const stop of stops) {
       const nameLower = stop.name.toLowerCase();
-      if (nameLower === q) {
+      if (nameLower === q || stop.id.toLowerCase() === "krl:" + q) {
         exactMatches.push(stop);
       } else if (nameLower.startsWith(q)) {
         prefixMatches.push(stop);
@@ -147,7 +162,7 @@ function StopSearchPicker({
                   {label}
                 </span>
                 <span className="text-xs font-extrabold text-slate-900 truncate">
-                  {selectedStop?.name ?? "Pilih halte..."}
+                  {selectedStop?.name ?? "Pilih lokasi…"}
                 </span>
               </div>
               {selectedStop && selectedStop.corridors.length > 0 && (
@@ -194,7 +209,7 @@ function StopSearchPicker({
                 setOpen(false);
                 setQuery("");
               }}
-              aria-label="Tutup pencarian halte"
+              aria-label="Tutup pencarian lokasi"
               className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#0E3C8C]"
             >
               <X className="w-3.5 h-3.5" />
@@ -210,10 +225,10 @@ function StopSearchPicker({
             <span className="text-[10px] font-extrabold text-[#0E3C8C] uppercase tracking-wider">
               {query.trim()
                 ? `Hasil pencarian (${filteredStops.length})`
-                : "Halte Populer & Simpul Utama"}
+                : "Pilihan lokasi"}
             </span>
             <span className="font-mono text-[10px] font-bold text-slate-500">
-              {stops.length.toLocaleString("id-ID")} halte TJ
+              {stops.length.toLocaleString("id-ID")} lokasi
             </span>
           </div>
 
@@ -221,11 +236,10 @@ function StopSearchPicker({
             {filteredStops.length === 0 ? (
               <div className="p-4 text-center">
                 <p className="text-xs font-bold text-slate-700">
-                  Halte &ldquo;{query}&rdquo; tidak ditemukan
+                  Lokasi &ldquo;{query}&rdquo; tidak ditemukan
                 </p>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  Coba ketik nama halte (mis. Harmoni, Pluit, Lebak Bulus,
-                  Bekasi, JIS) atau nomor koridor (mis. 13, B25, JAK).
+                  Periksa pilihan moda, lalu ketik nama halte atau stasiun.
                 </p>
               </div>
             ) : (
@@ -303,6 +317,7 @@ function StopSearchPicker({
  * Recommended card with inline route pills + IDR 3.500, and step-by-step directions.
  */
 export function TransitDetourPlanner({
+  mode, onMode, blockedBy, reportsFresh,
   corridors,
   originHubId,
   destinationHubId,
@@ -313,6 +328,7 @@ export function TransitDetourPlanner({
   onSwap,
   onToggleAvoidIncidents,
   onFocusPoint,
+  onRailFocus,
   onClose,
 }: TransitDetourPlannerProps) {
   const [expandedLegs, setExpandedLegs] = useState<Record<number, boolean>>({});
@@ -352,21 +368,50 @@ export function TransitDetourPlanner({
               TJari Rute
             </h2>
             <p className="text-[11px] text-slate-500">
-              Cari dari {allStops.length.toLocaleString("id-ID")} halte &amp;{" "}
-              {corridors.length} rute resmi TransJakarta
+              {mode === "TJ" ? "Halte TransJakarta" : mode === "KRL" ? "Stasiun KRL Jabodetabek" : "Halte TJ dan stasiun KRL"} · {allStops.length.toLocaleString("id-ID")} lokasi
             </p>
           </div>
         </div>
       </div>
 
-      {/* TIJE Origin (Orange) / Destination (Green) Searchable Card */}
+      {blockedBy.length > 0 && (
+        <div role="alert" className="rounded-2xl bg-red-50 border border-red-300 p-4 text-red-900 space-y-2 text-xs">
+          <strong className="flex items-center gap-2"><AlertTriangle className="w-6 h-6 shrink-0 fill-red-600 text-white" />
+            Rute ditahan karena laporan bahaya</strong>
+          <p>{blockedBy.join(" · ")}</p>
+          <p>Belum ditemukan jalur yang menghindari area ini. Pilih titik lain di luar area atau tunda perjalanan.</p>
+        </div>
+      )}
+      <div role="group" aria-label="Moda perjalanan" className="grid grid-cols-3 rounded-xl bg-slate-200/70 p-1 gap-1">
+        {(["TJ", "TJ + KRL", "KRL"] as const).map((value) => (
+          <button type="button" key={value} aria-pressed={mode === value} onClick={() => onMode(value)}
+            className={`flex items-center justify-center gap-1 rounded-lg text-[11px] font-bold py-2 ${value === mode ? "bg-[#0E3C8C] text-white shadow-sm" : "text-slate-600 hover:bg-white/80"}`}>
+            {value !== "TJ" && <TrainFront className="w-3.5 h-3.5" />}{value}
+          </button>
+        ))}
+      </div>
+      {mode !== "TJ" && (
+        <div className="text-[11px] leading-relaxed text-slate-600">
+          <strong className="text-[#0E3C8C]">5 lin KRL · {Object.keys(railData.stations).length} stasiun.</strong>{" "}
+          Pilih asal dan tujuan untuk melihat jadwal dan simulasi 3D.
+          {" "}Rel © <a className="underline" href="/krl-sources.txt" target="_blank" rel="noreferrer">OpenStreetMap dan kontributor</a>.
+          <details>
+            <summary className="cursor-pointer text-[#0E3C8C] font-bold">Cakupan dan sumber data</summary>
+            Bogor dan cabang Nambo, Cikarang via Manggarai atau Kemayoran,
+            Rangkasbitung, Tangerang, Tanjung Priok. Urutan stasiun dan median waktu antartitik
+            diolah dari layanan reguler ({formatFeedDate(railData.start)}–{formatFeedDate(railData.end)}).{" "}
+            <a className="underline" href="https://github.com/open-krl/pipeline" target="_blank" rel="noreferrer">{railData.attribution}</a>{" "}
+            <a className="underline" href={railData.license} target="_blank" rel="noreferrer">CC BY 4.0</a>
+          </details>
+        </div>
+      )}
       <div className="rounded-2xl bg-white border border-slate-200 p-3 space-y-2.5 shadow-xs">
         <div className="flex items-center gap-2">
           <div className="flex-1 min-w-0 space-y-2">
             <StopSearchPicker
               id="tj-origin-select"
               label="Asal"
-              placeholder="Ketik halte asal (Harmoni, Pluit, Lebak Bulus, Bekasi...)"
+              placeholder={mode === "TJ" ? "Cari halte asal" : mode === "KRL" ? "Cari stasiun asal" : "Cari halte atau stasiun asal"}
               selectedId={originHubId}
               stops={allStops}
               corridorColorMap={corridorColorMap}
@@ -377,7 +422,7 @@ export function TransitDetourPlanner({
             <StopSearchPicker
               id="tj-dest-select"
               label="Tujuan"
-              placeholder="Ketik halte tujuan (Blok M, JIS, Ciledug, Tanjung Priok...)"
+              placeholder={mode === "TJ" ? "Cari halte tujuan" : mode === "KRL" ? "Cari stasiun tujuan" : "Cari halte atau stasiun tujuan"}
               selectedId={destinationHubId}
               stops={allStops}
               corridorColorMap={corridorColorMap}
@@ -402,10 +447,10 @@ export function TransitDetourPlanner({
           <div className="min-w-0">
             <span className="flex items-center gap-1.5 text-xs font-bold text-[#0E3C8C]">
               <ShieldAlert className="w-3.5 h-3.5 text-[#F58220] shrink-0" />
-              Hindari titik kendala
+              Hindari juga kendala umum
             </span>
             <p className="text-[10px] text-slate-500 mt-0.5">
-              Cari alternatif jika ada laporan aktif di rute ini.
+              Zona merah ±{DANGER_RADIUS_METERS} m selalu dihindari. Radius ini perkiraan.
             </p>
           </div>
           <input
@@ -417,34 +462,38 @@ export function TransitDetourPlanner({
         </label>
       </div>
 
-      {/* Computed Itinerary Result */}
-      {!itinerary ? (
+      <p role="status" className={reportsFresh ? "text-[11px] text-slate-600" : "rounded-xl bg-amber-50 text-amber-950 p-2.5 text-[11px]"}>
+        {reportsFresh ? "Laporan komunitas dapat belum lengkap." : "Laporan terbaru belum terkonfirmasi. Hanya data yang tersedia di perangkat yang diperiksa."}{" "}
+        Ikuti arahan petugas. Kondisi di lapangan bisa berubah.
+      </p>
+      {blockedBy.length ? null : !itinerary ? (
         <div className="rounded-2xl bg-white border border-slate-200 p-5 text-center">
           <p className="text-xs font-bold text-slate-900">
-            {originHubId === destinationHubId
-              ? "Pilih halte asal dan tujuan yang berbeda"
-              : "Belum ditemukan rute yang melayani kedua halte hari ini"}
+            {!originHubId || !destinationHubId || originHubId === destinationHubId
+              ? "Pilih asal dan tujuan yang berbeda"
+              : "Belum ditemukan rute yang menghubungkan kedua lokasi"}
           </p>
           <p className="text-[11px] text-slate-500 mt-1">
-            {originHubId === destinationHubId
-              ? "TJari Rute akan menyusun panduan naik & pindah bus terbaik."
-              : "Periksa hari layanan atau pilih halte terdekat yang lain."}
+            {mode === "KRL" ? "Coba Bogor ke Jakarta Kota atau Bekasi ke Sudirman." : "Pilih lokasi lain atau ubah moda perjalanan."}
           </p>
         </div>
       ) : (
         <div className="space-y-3">
-          {/* TIJE Recommended Route Summary Card */}
+          {itinerary.legs.some((leg) => leg.railStops) && (
+            <RailDepartures key={itinerary.id} itinerary={itinerary} preview={onRailFocus} />
+          )}
           <div className="rounded-2xl bg-[#0E3C8C] text-white p-4 space-y-3 shadow-md">
             <div className="flex items-start justify-between gap-2">
               <div className="space-y-1.5">
-                {itinerary.isDetour ? (
+                {itinerary.remainingIncidents.length ? (
+                  <span className="text-[10px] font-bold rounded-full bg-amber-100 text-amber-950 px-2 py-1">ADA KENDALA</span>
+                ) : itinerary.isDetour ? (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F58220] text-white font-mono text-[10px] font-bold">
                     RUTE ALTERNATIF
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 text-white font-mono text-[10px] font-bold">
-                    <CheckCircle2 className="w-3 h-3" />
-                    RUTE REKOMENDASI
+                    ESTIMASI RUTE
                   </span>
                 )}
 
@@ -459,7 +508,7 @@ export function TransitDetourPlanner({
                           color: leg.textColor,
                         }}
                       >
-                        {leg.serviceType === "Mikrotrans"
+                        {leg.serviceType === "Mikrotrans" || leg.serviceType === "KRL"
                           ? leg.corridorCode
                           : `K${leg.corridorCode}`}
                       </span>
@@ -484,7 +533,7 @@ export function TransitDetourPlanner({
                 <div className="font-mono text-[11px] text-blue-200 mt-1">
                   {itinerary.transferCount === 0
                     ? "Langsung · 0 pindah"
-                    : `${itinerary.transferCount}x pindah bus`}{" "}
+                    : `${itinerary.transferCount}x transit`}{" "}
                   · {itinerary.totalDistanceKm} km
                 </div>
               </div>
@@ -508,13 +557,13 @@ export function TransitDetourPlanner({
             )}
             {itinerary.legs.some((leg) => leg.approximate) && (
               <p className="text-xs text-amber-100">
-                Sebagian garis pada peta merupakan perkiraan karena geometri
-                GTFS berbeda dari posisi halte.
+                Sebagian garis dan jarak di peta adalah perkiraan antartitik.
+                Jalur rel dan akses jalan kaki sebenarnya dapat berbeda.
               </p>
             )}
             <p className="text-[11px] text-blue-100">
-              Estimasi berdasarkan kalender GTFS hari ini (WIB). Periksa jam
-              layanan dan akses pejalan kaki sebelum berangkat.
+              Estimasi belum termasuk waktu tunggu. Periksa jam layanan, arah
+              perjalanan dan akses pejalan kaki sebelum berangkat.
             </p>
 
             {/* Fare & Legend Row */}
@@ -524,7 +573,7 @@ export function TransitDetourPlanner({
                 {itinerary.fareLabel}
               </span>
               <span className="text-[10px] text-blue-200">
-                Solid = Bus 1 · Putus = Bus lanjutan
+                Utuh = awal · Putus-putus = lanjutan
               </span>
             </div>
           </div>
@@ -533,7 +582,7 @@ export function TransitDetourPlanner({
           <div className="rounded-2xl bg-white border border-slate-200 p-3.5 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-extrabold text-[#0E3C8C] uppercase tracking-wider">
-                Panduan Perjalanan (Direction)
+                Panduan perjalanan
               </h3>
               <span className="text-[10px] text-slate-400">
                 Urutan 1 → {itinerary.legs.length}
@@ -593,7 +642,7 @@ export function TransitDetourPlanner({
                               color: leg.textColor,
                             }}
                           >
-                            {leg.serviceType === "Mikrotrans"
+                            {leg.serviceType === "Mikrotrans" || leg.serviceType === "KRL"
                               ? leg.corridorCode
                               : `Koridor ${leg.corridorCode}`}
                           </span>
@@ -644,7 +693,7 @@ export function TransitDetourPlanner({
                             }
                           />
                           <span>
-                            {leg.stopCount} halte · {leg.distanceKm} km ·{" "}
+                            {leg.stopCount} {leg.serviceType === "KRL" ? "stasiun" : "halte"} · {leg.distanceKm} km ·{" "}
                             {leg.serviceType}
                           </span>
                         </div>
@@ -658,8 +707,8 @@ export function TransitDetourPlanner({
                             >
                               <span>
                                 {isExpanded
-                                  ? "Sembunyikan halte"
-                                  : `Lihat ${intermediateStops.length} halte`}
+                                  ? "Sembunyikan"
+                                  : `Lihat ${intermediateStops.length} ${leg.serviceType === "KRL" ? "stasiun" : "halte"}`}
                               </span>
                               {isExpanded ? (
                                 <ChevronUp className="w-3 h-3" />
@@ -694,7 +743,11 @@ export function TransitDetourPlanner({
                                   className="absolute -left-[21px] top-1.5 w-2 h-2 rounded-full bg-white border-2"
                                   style={{ borderColor: leg.color }}
                                 />
-                                {sName}
+                                {leg.railStops ? (
+                                  <button type="button" className="text-[#0E3C8C] font-semibold py-1" onClick={() => onRailFocus({leg, station: sIdx + 1})}>
+                                    {sName} · 3D
+                                  </button>
+                                ) : sName}
                               </div>
                             ))}
                           </div>
@@ -708,8 +761,10 @@ export function TransitDetourPlanner({
                           <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#0E3C8C]">
                             <ArrowRightLeft className="w-3.5 h-3.5 text-[#F58220] shrink-0" />
                             {transferAfter.toStopName
-                              ? `Pindah Halte: ${transferAfter.stopName} → ${transferAfter.toStopName}`
-                              : `Pindah Bus di ${transferAfter.stopName}`}
+                              ? `Jalan kaki dari ${transferAfter.stopName} → ${transferAfter.toStopName}`
+                              : transferAfter.fromCorridor === transferAfter.toCorridor
+                                ? `Ganti kereta arah sebaliknya di ${transferAfter.stopName}`
+                                : `Transit di ${transferAfter.stopName}`}
                           </span>
                           <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#0E3C8C] text-white shrink-0">
                             {transferAfter.walkMeters
@@ -737,7 +792,7 @@ export function TransitDetourPlanner({
                         {transferAfter.walk &&
                           !transferAfter.officialTransfer && (
                             <p className="text-[11px] text-amber-900">
-                              Perpindahan diperkirakan dari jarak antarhalte.
+                              Perpindahan diperkirakan dari jarak antartitik.
                               Pastikan akses jalan kaki tersedia.
                             </p>
                           )}

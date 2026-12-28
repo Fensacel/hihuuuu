@@ -52,7 +52,11 @@ import {
   loadCustomUserThreads,
   saveCustomUserThreads,
 } from "@/lib/userProfileStore";
-import { findBestTjRoute, getSuggestedDetourPair } from "@/lib/tjTransitRouter";
+import { planTransitJourney, getSuggestedDetourPair } from "@/lib/tjTransitRouter";
+import { railCorridors, type PlannerMode } from "@/lib/krl";
+import { prepareRailScene, type RailScene } from "@/lib/railScene";
+import { RailRidePanel } from "@/components/routes/RailRidePanel";
+import railData from "@/data/krl.json";
 import { dispatchAppNotification } from "@/lib/notificationStore";
 import { isDangerText } from "@/lib/hypeEngine";
 import { useAuth } from "@/lib/authContext";
@@ -75,6 +79,8 @@ const SNAP_HEIGHT_CLASS: Record<SnapState, string> = {
   half: "h-[54vh]",
   full: "h-[88vh]",
 };
+
+const rail = railCorridors(railData);
 
 function TjPulseWorkspace() {
   const router = useRouter();
@@ -104,7 +110,7 @@ function TjPulseWorkspace() {
     [corridors, serviceDay],
   );
   const [routeError, setRouteError] = useState(false);
-  const { threads, more, loadMore } = useThreadFeed();
+  const { threads, more, loadMore, fresh } = useThreadFeed();
   const [crewBroadcasts, setCrewBroadcasts] = useState<
     Record<string, BusCrewBroadcast>
   >({});
@@ -162,6 +168,8 @@ function TjPulseWorkspace() {
     useState<LiveGpsOverride | null>(null);
   const [recenterBusSeq, setRecenterBusSeq] = useState(0);
   const [focusRequest, setFocusRequest] = useState<{
+    preview?: RailScene;
+    routeId?: string;
     coord: LngLat;
     zoom?: number;
     seq: number;
@@ -173,6 +181,17 @@ function TjPulseWorkspace() {
   const [destinationHubId, setDestinationHubId] =
     useState<string>("HUB_BALAI_KOTA");
   const [avoidIncidents, setAvoidIncidents] = useState(true);
+  const [mode, setMode] = useState<PlannerMode>("TJ");
+  const network = useMemo(() => mode === "TJ" ? servicesToday
+    : mode === "KRL" ? rail : [...servicesToday, ...rail], [mode, servicesToday]);
+
+  function changeMode(next: PlannerMode) {
+    setMode(next);
+    const compatible = (id: string) =>
+      next === "TJ + KRL" || (next === "KRL") === id.startsWith("KRL:");
+    if (!compatible(originHubId)) setOriginHubId("");
+    if (!compatible(destinationHubId)) setDestinationHubId("");
+  }
 
   // Create Thread Modal State
   const [modalOpen, setModalOpen] = useState(false);
@@ -214,10 +233,10 @@ function TjPulseWorkspace() {
     [threads],
   );
 
-  const activeItinerary = useMemo(() => {
+  const journey = useMemo(() => {
     if (!showDetourPlanner) return null;
-    return findBestTjRoute(
-      servicesToday,
+    return planTransitJourney(
+      network,
       liveThreads,
       originHubId,
       destinationHubId,
@@ -225,12 +244,25 @@ function TjPulseWorkspace() {
     );
   }, [
     showDetourPlanner,
-    servicesToday,
+    network,
     liveThreads,
     originHubId,
     destinationHubId,
     avoidIncidents,
   ]);
+  const activeItinerary = journey?.itinerary ?? null;
+  const railPreview = activeItinerary && focusRequest?.routeId === activeItinerary.id
+    ? focusRequest.preview : undefined;
+  function leaveRailPreview() {
+    setFocusRequest(null);
+    setSnapState("half");
+  }
+  useEffect(() => {
+    if (focusRequest?.preview && focusRequest.routeId !== activeItinerary?.id) {
+      setFocusRequest(null);
+      setSnapState("half");
+    }
+  }, [activeItinerary?.id, focusRequest]);
 
   const selectedCorridor = useMemo(
     () => corridors.find((c) => c.code === selectedCorridorCode) ?? null,
@@ -289,6 +321,7 @@ function TjPulseWorkspace() {
           ? servicesToday
           : corridors,
       );
+      setMode((current) => current === "KRL" ? "TJ + KRL" : current);
       setOriginHubId(pair.originHubId);
       setDestinationHubId(pair.destinationHubId);
       setAvoidIncidents(true);
@@ -308,6 +341,7 @@ function TjPulseWorkspace() {
       setBusTelemetry(null);
       setShowDetourPlanner(false);
       setFeedCategoryPreset("incident");
+      setSearchQuery("");
       setActiveTab("feed");
       setSnapState("half");
       if (thread.coordinate) {
@@ -347,10 +381,7 @@ function TjPulseWorkspace() {
         status: draft.category === "incident" ? "active" : undefined,
         severity:
           draft.category === "incident"
-            ? draft.severity === "danger" ||
-              isDangerText(`${draft.title} ${draft.content}`)
-              ? "danger"
-              : "normal"
+            ? draft.severity ?? (isDangerText(`${draft.title}. ${draft.content}`) ? "danger" : "normal")
             : undefined,
         lostFoundType:
           draft.category === "lost_found"
@@ -378,7 +409,7 @@ function TjPulseWorkspace() {
           type: isDanger ? "danger_alert" : "hype_incident",
           corridorCode: newThread.corridorCode,
           title: isDanger
-            ? `DANGER · Demo / Kerusuhan di Koridor ${newThread.corridorCode}${newThread.stopName ? ` (${newThread.stopName})` : ""}`
+            ? `DANGER · Bahaya di Koridor ${newThread.corridorCode}${newThread.stopName ? ` (${newThread.stopName})` : ""}`
             : `Kendala Baru · Koridor ${newThread.corridorCode}${newThread.stopName ? ` (${newThread.stopName})` : ""}`,
           body: `${newThread.title} — ${newThread.content}`,
           threadId: newThread.id,
@@ -612,7 +643,10 @@ function TjPulseWorkspace() {
         onSelectBus={handleSelectBus}
         onTelemetryUpdate={setBusTelemetry}
         onSelectIncident={handleSelectIncidentPin}
-        onClearItinerary={() => setShowDetourPlanner(false)}
+        onClearItinerary={() => {
+          if (railPreview) leaveRailPreview();
+          else setShowDetourPlanner(false);
+        }}
       />
 
       {/* Top Official TIJE Brand Bar (User Portal ONLY — zero crew/admin buttons!) */}
@@ -707,7 +741,7 @@ function TjPulseWorkspace() {
         </div>
 
         {/* Official TIJE Greeting + Search Header (matches reference "Halo ratih, Mau pergi ke mana hari ini?") */}
-        <div className="px-4 pt-1 md:pt-4 pb-3 space-y-2.5 border-b border-slate-100 shrink-0">
+        <div hidden={!!railPreview} className="px-4 pt-1 md:pt-4 pb-3 space-y-2.5 border-b border-slate-100 shrink-0">
           {!selectedBusId && !showDetourPlanner && !selectedCorridor && (
             <div className="space-y-0.5">
               <div className="text-sm font-extrabold text-[#0E3C8C]">
@@ -750,7 +784,7 @@ function TjPulseWorkspace() {
         </div>
 
         {/* Scrollable Sheet Content */}
-        <div className="flex-1 overflow-y-auto px-4 pt-3 no-scrollbar bg-[#F8FAFD]">
+        <div key={railPreview ? "rail" : "panel"} className="flex-1 overflow-y-auto px-4 pt-3 no-scrollbar bg-[#F8FAFD]">
           {selectedBusId && busTelemetry?.id === selectedBusId ? (
             <BusLiveDetailSheet
               key={busTelemetry.id}
@@ -774,13 +808,35 @@ function TjPulseWorkspace() {
                   ? "Data rute belum tersedia. Periksa koneksi dan muat ulang halaman."
                   : "Memuat rute dan halte…"}
               </div>
+            ) : railPreview ? (
+              <RailRidePanel scene={railPreview} close={leaveRailPreview} recenter={() => {
+                if (railPreview.ride) railPreview.ride.follow = true;
+                const focus = railPreview.camera(railPreview.frame(Date.now()).distance);
+                setFocusRequest(request => request && ({
+                  ...request, coord: focus.coordinate, seq: request.seq + 1,
+                }));
+              }} />
             ) : showDetourPlanner ? (
               <TransitDetourPlanner
-                corridors={servicesToday}
+                corridors={network}
+                mode={mode}
+                onMode={changeMode}
+                blockedBy={journey?.blockedBy ?? []}
+                reportsFresh={fresh}
                 originHubId={originHubId}
                 destinationHubId={destinationHubId}
                 avoidIncidents={avoidIncidents}
                 itinerary={activeItinerary}
+                onRailFocus={(focus) => {
+                  const preview = prepareRailScene(focus);
+                  setSnapState("peek");
+                  setFocusRequest((prev) => ({
+                    preview, routeId: activeItinerary?.id,
+                    coord: preview.focus.coordinate,
+                    zoom: preview.ride ? 19.75 : 20.45,
+                    seq: (prev?.seq ?? 0) + 1,
+                  }));
+                }}
                 onChangeOrigin={setOriginHubId}
                 onChangeDestination={setDestinationHubId}
                 onSwap={() => {
@@ -821,11 +877,13 @@ function TjPulseWorkspace() {
                 selectedCorridorCode={selectedCorridorCode}
                 onSelectCorridor={(code) => handleSelectCorridor(code)}
                 onOpenDetourPlanner={() => {
+                  changeMode("TJ + KRL");
                   setSelectedCorridorCode(null);
                   setShowDetourPlanner(true);
                   setSnapState("half");
                 }}
                 onJumpToFeedIncidents={() => {
+                  setSearchQuery("");
                   setFeedCategoryPreset("incident");
                   setActiveTab("feed");
                 }}
@@ -870,6 +928,7 @@ function TjPulseWorkspace() {
         {/* Official TIJE Bottom Navigation Bar with Center Orange Floating CTA */}
         <nav
           aria-label="Navigasi Utama Tije"
+          hidden={!!railPreview}
           className="relative bg-white border-t border-slate-200 px-2 py-1.5 grid grid-cols-5 items-center shrink-0"
         >
           <button

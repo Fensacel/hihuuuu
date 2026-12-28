@@ -1,14 +1,14 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ChevronRight, Clock, MapPin } from "lucide-react";
+import { AlertTriangle, ChevronRight, Clock, MapPin, TrainFront } from "lucide-react";
 import type {
   CorridorStatus,
   ServiceType,
   SocialThread,
   TjCorridor,
 } from "@/types/tj";
-import { computeCorridorEffectiveStatus } from "@/lib/hypeEngine";
+import { computeCorridorEffectiveStatus, isThreadDanger } from "@/lib/hypeEngine";
 
 const SERVICE_FILTERS: Array<"Semua" | ServiceType> = [
   "Semua",
@@ -54,7 +54,7 @@ function StatusBadge({ status }: { status: CorridorStatus }) {
   return (
     <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#047857] border border-[#10B981]/30 text-[10px] font-bold">
       <span className="w-1.5 h-1.5 rounded-full bg-[#10B981]" />
-      Lancar
+      Tanpa laporan
     </span>
   );
 }
@@ -67,7 +67,10 @@ export function RouteDirectoryPanel({
   onChangeServiceFilter,
   selectedCorridorCode,
   onSelectCorridor,
+  onOpenDetourPlanner,
+  onJumpToFeedIncidents,
 }: RouteDirectoryPanelProps) {
+  const dangers = threads.filter(isThreadDanger);
   const [showAllRows, setShowAllRows] = useState(false);
 
   const filteredCorridors = useMemo(() => {
@@ -90,6 +93,25 @@ export function RouteDirectoryPanel({
 
   return (
     <div className="space-y-3 pb-6">
+      {dangers.length > 0 && (
+        <button type="button" onClick={onJumpToFeedIncidents}
+          className="flex items-center gap-2 w-full bg-red-50 border border-red-200 text-red-800 rounded-xl p-3 text-left text-xs">
+          <AlertTriangle className="w-6 h-6 shrink-0 fill-red-600 text-white" />
+          <span className="flex-1 min-w-0" role="status">
+            <strong>{dangers.length} laporan bahaya aktif</strong>
+            <span className="block truncate mt-0.5">K{dangers[0].corridorCode} · {dangers[0].stopName || dangers[0].title}</span>
+          </span>
+          <ChevronRight className="w-4 h-4" />
+        </button>
+      )}
+      {onOpenDetourPlanner && (
+        <button type="button" onClick={onOpenDetourPlanner}
+          className="flex items-center gap-2 w-full bg-[#EEF4FF] text-[#0E3C8C] rounded-xl px-3 py-2 text-left text-xs font-bold">
+          <TrainFront className="w-4 h-4" />
+          <span className="flex-1">Cari rute TJ + KRL Jabodetabek</span>
+          <ChevronRight className="w-4 h-4" />
+        </button>
+      )}
 
       {/* Horizontal Service Filter Strip */}
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">

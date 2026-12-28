@@ -15,15 +15,24 @@ import {
   lampGlow,
   streetLights,
 } from "@/lib/vehicles/tjShelter";
-import { createPlatformCrowd, createCabin } from "@/lib/vehicles/passengers";
+import { createPlatformCrowd, createCabin, railPassengers } from "@/lib/vehicles/passengers";
 import { crowdLevel, type Graphics, type Daylight } from "@/lib/mapSimulation";
 import { updateInstances } from "@/lib/vehicles/vehicleParts";
+import { commuterCar, overheadMast, overheadSpan, railDoor, railSection, stationSection } from "@/lib/vehicles/krlTrain";
+import { carPose, type RailScene, type RailPoint, type RailFrame } from "@/lib/railScene";
 import { boardingFrame, doorCenters, doorTravel } from "@/lib/boarding";
 import type { StopPlacement } from "@/lib/busTelemetry";
 import { getVehicleConfig, type VehicleId } from "@/lib/weave3d/gameConfig";
 import type { SimulatedBus, ServiceType } from "@/types/tj";
 
 type FleetItem = { bus: SimulatedBus; service: ServiceType; selected: boolean };
+const railModels = {
+  cab: () => commuterCar(true, -1), coach: () => commuterCar(false, -1),
+  tail: () => commuterCar(true, 1), railDoor,
+  mast: overheadMast, wire: overheadSpan,
+  station: () => stationSection(), openStation: () => stationSection(true),
+  rail: railSection, railCrowd: railPassengers,
+};
 const HIGH_FLOOR = 1.04,
   LOW_FLOOR = 0.49;
 const sides = [-1, 1];
@@ -56,9 +65,14 @@ export function attachFleetLayer(map: TransitMap) {
   let previousZoom = -1;
   let hadArrivals = false;
   const stationMeshes = new Set<THREE.InstancedMesh>();
+  let rail: RailScene | undefined;
+  let previousRail: RailScene | undefined;
+  let train: RailFrame | undefined;
+  let trainChanged = false;
   let crowd: ReturnType<typeof createPlatformCrowd> | undefined;
   const batches = new Map<
     | VehicleId
+    | keyof typeof railModels
     | "platform"
     | "shelter"
     | "fadedPlatform"
@@ -105,7 +119,7 @@ export function attachFleetLayer(map: TransitMap) {
       renderer.autoClear = false;
     },
     render(gl, options) {
-      if (!renderer || (!visible.length && !platforms.length)) return;
+      if (!renderer || (!visible.length && !platforms.length && !rail)) return;
       const current = MercatorCoordinate.fromLngLat(map.getCenter());
       // Keep stationary geometry in a stable local frame during camera follow.
       // Rebase after a kilometre to retain precision on long journeys.
@@ -386,6 +400,47 @@ export function attachFleetLayer(map: TransitMap) {
             }
         }
       }
+      if (rail && train) {
+        const add = (key: keyof typeof railModels, point: RailPoint, offset = 0, reverse = false) => {
+          let batch = batches.get(key);
+          if (!batch) {
+            batch = makeBatch(railModels[key](), 0, key === "rail" || key === "wire" ? 56 : 18);
+            batches.set(key, batch);
+          }
+          const pointWorld = MercatorCoordinate.fromLngLat(point.coordinate);
+          const angle = THREE.MathUtils.degToRad(point.bearing);
+          matrix.makeRotationY(-angle + (reverse ? Math.PI : 0));
+          matrix.setPosition(
+            (pointWorld.x - center.x) / unit + Math.cos(angle)*offset,
+            0.16,
+            (pointWorld.y - center.y) / unit + Math.sin(angle)*offset,
+          );
+          batch.mesh.setMatrixAt(batch.mesh.count++, matrix);
+        };
+        const { rails, platform } = rail.scenery(train.distance);
+        rails.forEach((point, i) => {
+          add("rail", point);
+          add("wire", point);
+          if (i % 5 === 0) add("mast", point);
+        });
+        platform.forEach((point, i) => {
+          add(i < 2 || i >= 16 ? "openStation" : "station", point);
+          if (i % (graphics === "hemat" ? 5 : 3) === 1) add("railCrowd", point);
+        });
+        let doors = batches.get("railDoor");
+        if (!doors) {
+          doors = makeBatch(railDoor(), 0, 64);
+          batches.set("railDoor", doors);
+        }
+        for (let i=0; i<8; i++) {
+          add(i === 0 ? "cab" : i === 7 ? "tail" : "coach", carPose(rail, i, train.distance), -2.06, i === 7);
+          if (i === 7) matrix.multiply(local.makeRotationY(Math.PI));
+          for (const z of [-6.87,-2.29,2.29,6.87]) for (const side of sides) {
+            local.makeTranslation(-1.544, 0, z+side*(0.37+0.72*train.doors)).premultiply(matrix);
+            doors.mesh.setMatrixAt(doors.mesh.count++, local);
+          }
+        }
+      }
       for (const { mesh } of batches.values())
         if (rebuild || !stationMeshes.has(mesh)) updateInstances(mesh);
       renderer.resetState();
@@ -431,8 +486,15 @@ export function attachFleetLayer(map: TransitMap) {
       map.triggerRepaint();
     },
     begin() {
+      previousRail = rail;
+      rail = undefined;
       visible.length = 0;
       platforms.length = 0;
+    },
+    addRail(value: RailScene, frame: RailFrame) {
+      rail = value;
+      trainChanged = train?.distance !== frame.distance || train?.doors !== frame.doors;
+      train = frame;
     },
     addStop(stop: StopPlacement) {
       if (platforms.length < 256 && renderer) platforms.push(stop);
@@ -458,7 +520,8 @@ export function attachFleetLayer(map: TransitMap) {
         lastPlatforms.length = 0;
         lastPlatforms.push(...platforms);
       }
-      if (visible.length || drewBuses || changed) map.triggerRepaint();
+      if (visible.length || drewBuses || changed || rail !== previousRail ||
+        (rail && trainChanged)) map.triggerRepaint();
       drewBuses = visible.length > 0;
     },
   };

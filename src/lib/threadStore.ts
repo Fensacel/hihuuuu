@@ -146,6 +146,7 @@ export function subscribeThreadsRealtime(
   options: {
     count?: number;
     more?: (hasMore: boolean) => void;
+    onFreshness?: (fresh: boolean) => void;
     author?: string;
   } = {},
 ): () => void {
@@ -160,10 +161,15 @@ export function subscribeThreadsRealtime(
     ? [recent]
     : [recent, query(col, where("status", "==", "active"))];
   const pages = new Map<number, SocialThread[]>();
+  const fresh = new Set<number>();
   const unsubscribers = queries.map((q, i) =>
     onSnapshot(
       q,
+      { includeMetadataChanges: Boolean(options.onFreshness) },
       (snapshot) => {
+        if (snapshot.metadata.fromCache) fresh.delete(i);
+        else fresh.add(i);
+        options.onFreshness?.(fresh.size === queries.length);
         const docs = snapshot.docs.map((d) => d.data() as SocialThread);
         if (i === 0 && !options.author) {
           options.more?.(docs.length > count);
@@ -200,7 +206,11 @@ export function subscribeThreadsRealtime(
         if (!options.author) saveAllThreads(threads);
         onThreads(threads);
       },
-      (err) => console.warn("[TJ Pulse] Listener utas gagal", err),
+      (err) => {
+        fresh.delete(i);
+        options.onFreshness?.(false);
+        console.warn("[TJ Pulse] Listener utas gagal", err);
+      },
     ),
   );
   return () => unsubscribers.forEach((unsubscribe) => unsubscribe());

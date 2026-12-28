@@ -15,7 +15,7 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { buildTransitStopCatalog, findBestTjRoute: route } = await import(
+const { buildTransitStopCatalog, findBestTjRoute: route, planTransitJourney } = await import(
   "@/lib/tjTransitRouter"
 );
 const { INITIAL_THREADS, TJ_HUBS } = await import("@/data/mockTjData");
@@ -272,13 +272,111 @@ test("a danger along a walking transfer counts even when both bus legs miss it",
     line("B", [point("East", 17), c]),
   ];
   const danger = { ...incident, severity: "danger" };
-  const regular = route(lines, [danger], a.id, c.id, false);
+  const regular = route(lines, [], a.id, c.id, false);
   assert.equal(regular.transfers[0].officialTransfer, true);
-  assert.equal(regular.remainingIncidents.length, 1);
+  const blocked = planTransitJourney(lines, [danger], a.id, c.id, false);
+  assert.equal(blocked.itinerary, null);
+  assert.equal(blocked.blockedBy.length, 1);
   const alternative = line("C", [a, point("North", 12, 42), c]);
   const detour = route([...lines, alternative], [danger], a.id, c.id);
   assert.equal(detour.legs[0].corridorCode, "C");
-  assert.deepEqual(detour.avoidedIncidents, regular.remainingIncidents);
+  assert.deepEqual(detour.avoidedIncidents, blocked.blockedBy);
+});
+test("active danger blocks endpoints, crossing vehicles and unlocated corridor reports even when avoidance is off", () => {
+  const direct = [line("A", [a, c])];
+  for (const avoid of [true, false]) {
+    for (const coordinate of [a.coordinate, b.coordinate, c.coordinate, undefined]) {
+      const report = { ...incident, severity: "danger", coordinate };
+      const result = planTransitJourney(direct, [report], a.id, c.id, avoid);
+      assert.equal(result.itinerary, null);
+      assert.match(result.blockedBy[0], /Bahaya/);
+      for (const inactive of [{ archived: true }, { status: "resolved" }]) {
+        assert.ok(route(direct, [{ ...report, ...inactive }], a.id, c.id, avoid));
+      }
+    }
+    const bypass = line("B", [a, point("Remote", 12, 420), c]);
+    const result = route([...direct, bypass], [{ ...incident, severity: "danger" }], a.id, c.id, avoid);
+    assert.equal(result.legs[0].corridorCode, "B");
+    assert.deepEqual(result.remainingIncidents, []);
+  }
+});
+test("moderated reports and common denials are not promoted to active danger", async () => {
+  const { isDangerText, isThreadDanger } = await import("@/lib/hypeEngine");
+  for (const text of ["Banjir besar", "Kecelakaan di jalan", "Pohon tumbang", "Kebakaran", "demo di halte"])
+    assert.equal(isDangerText(text), true);
+  for (const text of ["tidak ada banjir", "banjir sudah surut", "demo GPS", "bus terlambat"])
+    assert.equal(isDangerText(text), false);
+  const report = { ...incident, title: "Banjir" };
+  assert.ok(isThreadDanger(report));
+  assert.equal(isThreadDanger({ ...report, severity: "normal" }), false);
+});
+
+const { railCorridors } = await import("@/lib/krl");
+const rail = railCorridors(JSON.parse(
+  readFileSync(new URL("../src/data/krl.json", import.meta.url)),
+));
+test("KRL has seven full patterns, both directions and distinct station IDs", () => {
+  assert.equal(rail.length, 7);
+  assert.equal(buildTransitStopCatalog(rail).length, 84);
+  for (const line of rail) {
+    for (const stops of [line.stops, line.inboundStops]) {
+      const trip = route([line], [], stops[0].id, stops.at(-1).id);
+      assert.deepEqual(trip.legs[0].stopNames, stops.map((s) => s.name));
+      const leg = trip.legs[0];
+      assert.ok(!leg.approximate);
+      assert.ok(leg.coordinates.length > stops.length * 3);
+      assert.deepEqual(leg.railStops.map((s) => s.index), stops.map((s) => s.shapeIndex));
+      assert.deepEqual(leg.railStops.map((s) => "KRL:" + s.id), stops.map((s) => s.id));
+      assert.equal(trip.totalDurationMinutes, stops.reduce((n, s) => n + (s.minutesToNext || 0), 0));
+      assert.match(trip.fareLabel, /KRL/);
+    }
+  }
+});
+test("KRL preserves directional JIS and Pasar Senen stops, branches and connections", () => {
+  const path = (x, y) => route(rail, [], "KRL:" + x, "KRL:" + y);
+  assert.ok(path("TPK", "JAKK").legs[0].stopNames.some((s) => s.includes("JIS")));
+  assert.ok(!path("JAKK", "TPK").legs[0].stopNames.some((s) => s.includes("JIS")));
+  const jis = path("JAKK", "JIS");
+  assert.equal(jis.transferCount, 1);
+  assert.equal(jis.transfers[0].stopName, "Tanjung Priok");
+  assert.equal(jis.legs[1].directionHeadsign, "arah Jakarta Kota");
+  const north = rail.find((c) => c.via === "Kemayoran");
+  assert.ok(north.stops.some((s) => s.id === "KRL:PSE"));
+  assert.ok(!north.inboundStops.some((s) => s.id === "KRL:PSE"));
+  assert.equal(path("BOO", "BKS").transfers[0].stopName, "Manggarai");
+  assert.equal(path("TNG", "THB").transfers[0].stopName, "Duri");
+  assert.equal(path("NMO", "BOO").transfers[0].stopName, "Citayam");
+  assert.equal(path("RK", "JAKK").transfers[0].stopName, "Tanah Abang");
+});
+test("every ordered KRL station pair has a path in the static weekday network", () => {
+  const stations = buildTransitStopCatalog(rail);
+  for (const a of stations) for (const b of stations) {
+    if (a.id === b.id) continue;
+    const trip = route(rail, [], a.id, b.id);
+    assert.ok(trip, a.id + " -> " + b.id);
+    assert.equal(trip.legs.length, trip.transferCount + 1);
+    assert.equal(trip.legs[0].fromStopName, a.name);
+    assert.equal(trip.legs.at(-1).toStopName, b.name);
+  }
+});
+test("Bekasi to Ragunan combines KRL and TJ, with a separately priced, estimated transfer", () => {
+  const network = [...forServiceDay(data, new Date("2026-12-22T03:00:00Z")), ...rail];
+  const trip = route(network, [], "KRL:BKS", "HUB_RAGUNAN");
+  assert.deepEqual(trip.legs.map((l) => l.serviceType), ["KRL", "BRT Utama"]);
+  assert.equal(trip.transfers[0].stopName, "Sudirman");
+  assert.equal(trip.transfers[0].toStopName, "Galunggung");
+  assert.equal(trip.transfers[0].officialTransfer, false);
+  assert.match(trip.fareLabel, /terpisah/);
+  const report = { ...incident, severity: "danger", coordinate: trip.transfers[0].coordinate };
+  const changed = route(network, [report], "KRL:BKS", "HUB_RAGUNAN", false);
+  assert.ok(!changed || changed.isDetour && !changed.remainingIncidents.length);
+});
+test("the red zone displayed on the map matches the avoidance distance", async () => {
+  const { dangerBoundary, DANGER_RADIUS_METERS } = await import("@/lib/hypeEngine");
+  const { haversineMeters } = await import("@/lib/geoPolyline");
+  const ring = dangerBoundary(b.coordinate);
+  assert.deepEqual(ring[0], ring.at(-1));
+  for (const p of ring) assert.ok(Math.abs(haversineMeters(b.coordinate, p) - DANGER_RADIUS_METERS) < 1);
 });
 test("walks to board and reach destination are displayed", () => {
   const lines = [
